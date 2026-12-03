@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wabiz.translator.TranslatorApplication
+import com.wabiz.translator.data.OverlayDisplayMode
 import com.wabiz.translator.data.OverlayTheme
 import com.wabiz.translator.data.SupportedLanguages
 import com.wabiz.translator.data.TranslatorSettings
@@ -66,21 +67,22 @@ fun AppearanceTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "气泡下方贴合浮层预览",
+                    text = "译文浮层实时预览",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
 
+                val isInPlace = settings.overlayDisplayMode == OverlayDisplayMode.IN_PLACE_COVER
                 val isDarkPreview = settings.overlayTheme == OverlayTheme.DARK_GLASS
                 val chatBg = if (isDarkPreview) Color(0xFF0B141A) else Color(0xFFEFEAE2)
                 val waBubbleBg = if (isDarkPreview) Color(0xFF202C33) else Color.White
                 val waBubbleText = if (isDarkPreview) Color(0xFFE9EDEF) else Color(0xFF111B21)
 
-                val badgeBg = (if (isDarkPreview) Color(0xFF18252C) else Color(0xFFEDF9F0))
-                    .copy(alpha = settings.overlayAlpha)
-                val badgeBorder = if (isDarkPreview) Color(0xFF2E5348) else Color(0xFFA5DFB9)
+                val badgeBg = (if (isDarkPreview) Color(0xFF1C2B33) else if (isInPlace) Color(0xFFF7FCF8) else Color(0xFFEDF9F0))
+                    .copy(alpha = if (isInPlace) settings.overlayAlpha.coerceAtLeast(0.95f) else settings.overlayAlpha)
+                val badgeBorder = if (isDarkPreview) Color(0xFF2E5348) else Color(0xFFBCE6CA)
                 val badgeAccent = if (isDarkPreview) Color(0xFF25D366) else Color(0xFF128C7E)
-                val badgeText = if (isDarkPreview) Color(0xFFF1F7F4) else Color(0xFF132A20)
+                val badgeText = if (isDarkPreview) Color(0xFFF1F7F4) else Color(0xFF111B21)
 
                 Column(
                     modifier = Modifier
@@ -90,21 +92,21 @@ fun AppearanceTab(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    // Simulated WhatsApp incoming bubble
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 12.dp, bottomEnd = 12.dp, bottomStart = 12.dp))
-                            .background(waBubbleBg)
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = "Hi, can you quote FOB Shenzhen price for 500 pcs?",
-                            color = waBubbleText,
-                            fontSize = 14.sp
-                        )
+                    if (!isInPlace) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 12.dp, bottomEnd = 12.dp, bottomStart = 12.dp))
+                                .background(waBubbleBg)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "Hi, can you quote FOB Shenzhen price for 500 pcs?",
+                                color = waBubbleText,
+                                fontSize = 14.sp
+                            )
+                        }
                     }
 
-                    // Simulated our bubble-anchored translation badge
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -126,6 +128,26 @@ fun AppearanceTab(
                             color = badgeText,
                             fontSize = settings.overlayFontSizeSp.sp,
                             lineHeight = (settings.overlayFontSizeSp * 1.25f).sp
+                        )
+                    }
+                }
+
+                Text(
+                    text = "译文显示模式：",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OverlayDisplayMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.overlayDisplayMode == mode,
+                            onClick = {
+                                app.settingsRepository.update { it.copy(overlayDisplayMode = mode) }
+                            },
+                            label = { Text(mode.displayName) }
                         )
                     }
                 }
