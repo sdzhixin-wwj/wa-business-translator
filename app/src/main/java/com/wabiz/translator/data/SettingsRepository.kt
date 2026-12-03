@@ -24,6 +24,10 @@ class SettingsRepository(context: Context) {
         val engineName = prefs.getString(KEY_ENGINE, EngineType.ML_KIT.name) ?: EngineType.ML_KIT.name
         val themeName = prefs.getString(KEY_OVERLAY_THEME, OverlayTheme.WHATSAPP_LIGHT.name)
             ?: OverlayTheme.WHATSAPP_LIGHT.name
+        val displayModeName = prefs.getString(
+            KEY_OVERLAY_DISPLAY_MODE,
+            OverlayDisplayMode.IN_PLACE_COVER.name
+        ) ?: OverlayDisplayMode.IN_PLACE_COVER.name
         val toneName = prefs.getString(KEY_REPLY_TONE, ReplyTone.BUSINESS_POLITE.name)
             ?: ReplyTone.BUSINESS_POLITE.name
 
@@ -42,8 +46,10 @@ class SettingsRepository(context: Context) {
             fallbackToOfflineOnLlmError = prefs.getBoolean(KEY_FALLBACK_TO_OFFLINE, true),
             overlayTheme = runCatching { OverlayTheme.valueOf(themeName) }
                 .getOrDefault(OverlayTheme.WHATSAPP_LIGHT),
-            overlayFontSizeSp = prefs.getFloat(KEY_OVERLAY_FONT_SIZE, 12.5f).coerceIn(10f, 18f),
-            overlayAlpha = prefs.getFloat(KEY_OVERLAY_ALPHA, 0.94f).coerceIn(0.65f, 1.0f),
+            overlayDisplayMode = runCatching { OverlayDisplayMode.valueOf(displayModeName) }
+                .getOrDefault(OverlayDisplayMode.IN_PLACE_COVER),
+            overlayFontSizeSp = prefs.getFloat(KEY_OVERLAY_FONT_SIZE, 13.0f).coerceIn(10f, 18f),
+            overlayAlpha = prefs.getFloat(KEY_OVERLAY_ALPHA, 0.96f).coerceIn(0.65f, 1.0f),
             llmPresetId = prefs.getString(KEY_LLM_PRESET, "deepseek") ?: "deepseek",
             llmBaseUrl = prefs.getString(KEY_LLM_BASE_URL, "https://api.deepseek.com/v1")
                 ?: "https://api.deepseek.com/v1",
@@ -72,6 +78,7 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_ALLOW_MOBILE_DOWNLOAD, s.allowMobileDataModelDownload)
             .putBoolean(KEY_FALLBACK_TO_OFFLINE, s.fallbackToOfflineOnLlmError)
             .putString(KEY_OVERLAY_THEME, s.overlayTheme.name)
+            .putString(KEY_OVERLAY_DISPLAY_MODE, s.overlayDisplayMode.name)
             .putFloat(KEY_OVERLAY_FONT_SIZE, s.overlayFontSizeSp)
             .putFloat(KEY_OVERLAY_ALPHA, s.overlayAlpha)
             .putString(KEY_LLM_PRESET, s.llmPresetId)
@@ -117,6 +124,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_ALLOW_MOBILE_DOWNLOAD = "allow_mobile_download"
         private const val KEY_FALLBACK_TO_OFFLINE = "fallback_to_offline"
         private const val KEY_OVERLAY_THEME = "overlay_theme"
+        private const val KEY_OVERLAY_DISPLAY_MODE = "overlay_display_mode"
         private const val KEY_OVERLAY_FONT_SIZE = "overlay_font_size"
         private const val KEY_OVERLAY_ALPHA = "overlay_alpha"
         private const val KEY_LLM_PRESET = "llm_preset"

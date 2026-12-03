@@ -13,6 +13,11 @@ enum class OverlayTheme(val displayName: String) {
     DARK_GLASS("深色磨砂（高对比/深色模式）")
 }
 
+enum class OverlayDisplayMode(val displayName: String) {
+    IN_PLACE_COVER("原位覆盖气泡（推荐，不挡相邻对话）"),
+    BELOW_BUBBLE("气泡下方贴合（同时显示原文）")
+}
+
 enum class ReplyTone(val displayName: String, val promptInstruction: String) {
     BUSINESS_POLITE(
         "专业礼貌商务",
@@ -135,7 +140,7 @@ object LlmPresets {
             id = "gemini",
             name = "Gemini",
             baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-            defaultModel = "gemini-2.5-flash",
+            defaultModel = "gemini-3.5-flash-lite",
             hint = "Google 官方 OpenAI 兼容接口，响应快"
         ),
         LlmPreset(
@@ -166,8 +171,9 @@ data class TranslatorSettings(
     val allowMobileDataModelDownload: Boolean = true,
     val fallbackToOfflineOnLlmError: Boolean = true,
     val overlayTheme: OverlayTheme = OverlayTheme.WHATSAPP_LIGHT,
-    val overlayFontSizeSp: Float = 12.5f,
-    val overlayAlpha: Float = 0.94f,
+    val overlayDisplayMode: OverlayDisplayMode = OverlayDisplayMode.IN_PLACE_COVER,
+    val overlayFontSizeSp: Float = 13.0f,
+    val overlayAlpha: Float = 0.96f,
     // LLM settings
     val llmPresetId: String = "deepseek",
     val llmBaseUrl: String = "https://api.deepseek.com/v1",
