@@ -5,6 +5,7 @@ import android.view.accessibility.AccessibilityEvent
 import com.wabiz.translator.TranslatorApplication
 import com.wabiz.translator.data.BubbleOverlayItem
 import com.wabiz.translator.data.EngineType
+import com.wabiz.translator.data.OverlayDisplayMode
 import com.wabiz.translator.data.ParsedChatScreen
 import com.wabiz.translator.data.SupportedLanguages
 import com.wabiz.translator.overlay.BubbleOverlayManager
@@ -37,12 +38,13 @@ class WhatsAppTranslatorService : AccessibilityService() {
 
     private var lastParsedScreen: ParsedChatScreen? = null
     private var lastActiveWhatsAppPackage: String = WHATSAPP_BUSINESS_PACKAGE
+    private var lastContactName: String? = null
+    private var peekingOriginal: Boolean = false
 
     // Backup of original Chinese text before 1-tap outgoing translation (allows 1-tap revert)
     private var lastOriginalOutgoingText: String? = null
     private var lastTranslatedOutgoingText: String? = null
 
-    // Per-bubble live translation state keyed by normalized message text
     private data class BubbleUiState(
         val translatedText: String? = null,
         val sourceLangLabel: String? = null,
@@ -62,6 +64,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
             context = this,
             onTranslateInputClick = { handleOutgoingTranslationClick() },
             onRevertOriginalClick = { handleRevertOutgoingClick() },
+            onTogglePeekOriginalClick = { handleTogglePeekOriginal() },
             onSelectTargetLanguage = { langCode ->
                 app.settingsRepository.update { it.copy(replyTargetLanguage = langCode) }
                 refreshCurrentScreenOverlay()
@@ -80,12 +83,26 @@ class WhatsAppTranslatorService : AccessibilityService() {
                 scheduleScreenScan(delayMs = 50L)
                 replyOverlay.showToast("已切换为：${app.settingsRepository.current.engineType.displayName}")
             },
+            onToggleDisplayMode = {
+                app.settingsRepository.update { s ->
+                    val next = if (s.overlayDisplayMode == OverlayDisplayMode.IN_PLACE_COVER) {
+                        OverlayDisplayMode.BELOW_BUBBLE
+                    } else {
+                        OverlayDisplayMode.IN_PLACE_COVER
+                    }
+                    s.copy(overlayDisplayMode = next)
+                }
+                peekingOriginal = false
+                refreshCurrentScreenOverlay()
+                replyOverlay.showToast("已切换：${app.settingsRepository.current.overlayDisplayMode.displayName}")
+            },
             onToggleEnabled = {
                 val nextEnabled = !app.settingsRepository.current.enabled
                 app.settingsRepository.update { it.copy(enabled = nextEnabled) }
                 if (!nextEnabled) {
                     bubbleOverlayManager.hide()
                 } else {
+                    peekingOriginal = false
                     scheduleScreenScan(delayMs = 50L)
                 }
                 refreshCurrentScreenOverlay()
@@ -94,7 +111,6 @@ class WhatsAppTranslatorService : AccessibilityService() {
 
         settingsObserverJob = serviceScope.launch {
             app.settingsRepository.settings.collect {
-                // Re-render overlays immediately if user tweaks theme, font size, alpha, or engine
                 refreshCurrentScreenOverlay()
             }
         }
@@ -108,8 +124,12 @@ class WhatsAppTranslatorService : AccessibilityService() {
             ?: return
 
         if (!isTargetWhatsAppPackage(activePackage)) {
-            // Keep overlays visible if system keyboard/IME or our own overlay triggered the event
-            if (activePackage != packageName && !isSystemUiOrIme(activePackage)) {
+            if (isSystemUiOrIme(activePackage)) {
+                // Re-scan shortly after keyboard opens or closes so the floating pill tracks the composer smoothly
+                if (lastParsedScreen?.isInChatScreen == true) {
+                    scheduleScreenScan(delayMs = 220L)
+                }
+            } else if (activePackage != packageName) {
                 hideAllOverlays()
             }
             return
@@ -118,9 +138,9 @@ class WhatsAppTranslatorService : AccessibilityService() {
         lastActiveWhatsAppPackage = activePackage
 
         val delayMs = when (event.eventType) {
-            AccessibilityEvent.TYPE_VIEW_SCROLLED -> 70L
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> 65L
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 100L
-            else -> 150L
+            else -> 140L
         }
         scheduleScreenScan(delayMs)
     }
@@ -171,28 +191,34 @@ class WhatsAppTranslatorService : AccessibilityService() {
         lastParsedScreen = parsed
 
         if (!parsed.isInChatScreen) {
+            peekingOriginal = false
             hideAllOverlays()
             return
         }
 
+        // Reset "peek original" automatically when switching to another contact
+        if (parsed.contactName != null && parsed.contactName != lastContactName) {
+            lastContactName = parsed.contactName
+            peekingOriginal = false
+        }
+
         val settings = app.settingsRepository.current
 
-        // Clear revert button if user already sent the message or manually changed the input text
         if (lastTranslatedOutgoingText != null && parsed.inputText != lastTranslatedOutgoingText) {
             lastOriginalOutgoingText = null
             lastTranslatedOutgoingText = null
         }
 
-        // Show bidirectional reply assistant button
         val resolvedTargetLang = app.settingsRepository.resolveReplyTargetLanguage(parsed.contactName)
         replyOverlay.showOrUpdate(
             inputBounds = parsed.inputBounds,
             resolvedTargetLang = resolvedTargetLang,
             settings = settings,
-            canRevert = lastOriginalOutgoingText != null && parsed.inputText.isNotEmpty()
+            canRevert = lastOriginalOutgoingText != null && parsed.inputText.isNotEmpty(),
+            peekingOriginal = peekingOriginal
         )
 
-        if (!settings.enabled) {
+        if (!settings.enabled || peekingOriginal) {
             bubbleOverlayManager.hide()
             return
         }
@@ -205,7 +231,6 @@ class WhatsAppTranslatorService : AccessibilityService() {
             bubbleStates.clear()
         }
 
-        // Trigger async translations for any message not yet processed
         for (msg in targetMessages) {
             val stateKey = buildBubbleStateKey(msg.text, settings.engineType, settings.nativeLanguage)
             val existing = bubbleStates[stateKey]
@@ -269,14 +294,15 @@ class WhatsAppTranslatorService : AccessibilityService() {
             inputBounds = parsed.inputBounds,
             resolvedTargetLang = resolvedTargetLang,
             settings = settings,
-            canRevert = lastOriginalOutgoingText != null && parsed.inputText.isNotEmpty()
+            canRevert = lastOriginalOutgoingText != null && parsed.inputText.isNotEmpty(),
+            peekingOriginal = peekingOriginal
         )
         renderBubbleOverlays(parsed)
     }
 
     private fun renderBubbleOverlays(parsed: ParsedChatScreen) {
         val settings = app.settingsRepository.current
-        if (!settings.enabled) {
+        if (!settings.enabled || peekingOriginal) {
             bubbleOverlayManager.hide()
             return
         }
@@ -308,6 +334,23 @@ class WhatsAppTranslatorService : AccessibilityService() {
             screenWidth = dm.widthPixels,
             settings = settings
         )
+    }
+
+    private fun handleTogglePeekOriginal() {
+        val settings = app.settingsRepository.current
+        if (!settings.enabled) {
+            app.settingsRepository.update { it.copy(enabled = true) }
+            peekingOriginal = false
+            scheduleScreenScan(delayMs = 50L)
+            return
+        }
+        peekingOriginal = !peekingOriginal
+        if (peekingOriginal) {
+            bubbleOverlayManager.hide()
+        } else {
+            scheduleScreenScan(delayMs = 30L)
+        }
+        refreshCurrentScreenOverlay()
     }
 
     private fun handleOutgoingTranslationClick() {
