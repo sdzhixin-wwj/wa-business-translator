@@ -140,8 +140,14 @@ class LlmTranslationEngine {
     }
 
     private fun extractApiError(rawBody: String): String? {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) return null
         return runCatching {
-            val obj = JSONObject(rawBody)
+            val obj = if (trimmed.startsWith("[")) {
+                JSONArray(trimmed).optJSONObject(0) ?: return null
+            } else {
+                JSONObject(trimmed)
+            }
             val errObj = obj.optJSONObject("error")
             errObj?.optString("message")?.takeIf { it.isNotBlank() }
                 ?: obj.optString("message").takeIf { it.isNotBlank() }
