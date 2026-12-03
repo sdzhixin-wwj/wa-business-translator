@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WA商务实时翻译</string>
+    <string name="accessibility_service_label">WA Business 实时翻译插件</string>
+    <string name="accessibility_service_description">自动检测 WhatsApp Business 聊天界面的外语气泡并在下方贴合显示译文，同时支持将你输入的中文一键翻译为对方语言回填发送。仅在 WhatsApp 聊天界面生效，不收集聊天隐私。</string>
+</resources>

@@ -1,0 +1,592 @@
+package com.wabiz.translator.ui
+
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Launch
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.wabiz.translator.TranslatorApplication
+import com.wabiz.translator.data.SupportedLanguages
+import com.wabiz.translator.data.TranslatorSettings
+import com.wabiz.translator.service.WhatsAppTranslatorService
+import com.wabiz.translator.ui.theme.WABizTranslatorTheme
+import com.wabiz.translator.ui.theme.WhatsAppDeepGreen
+import com.wabiz.translator.util.PermissionUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val app = application as TranslatorApplication
+
+        setContent {
+            WABizTranslatorTheme {
+                MainScreen(app = app)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainScreen(app: TranslatorApplication) {
+    val settings by app.settingsRepository.settings.collectAsState()
+    val serviceRunning by WhatsAppTranslatorService.isRunning.collectAsState()
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "WA 商务实时翻译",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "当前引擎：${settings.engineType.displayName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = WhatsAppDeepGreen,
+                    titleContentColor = Color.White
+                )
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Rounded.Dashboard, contentDescription = null) },
+                    label = { Text("控制台") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                    label = { Text("翻译引擎") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Rounded.Palette, contentDescription = null) },
+                    label = { Text("外观与偏好") }
+                )
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            when (selectedTab) {
+                0 -> DashboardTab(
+                    app = app,
+                    settings = settings,
+                    serviceRunning = serviceRunning
+                )
+                1 -> EngineSettingsTab(app = app, settings = settings)
+                2 -> AppearanceTab(app = app, settings = settings)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardTab(
+    app: TranslatorApplication,
+    settings: TranslatorSettings,
+    serviceRunning: Boolean
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+
+    var accessibilityGranted by remember {
+        mutableStateOf(PermissionUtils.isAccessibilityServiceEnabled(context))
+    }
+    var overlayGranted by remember {
+        mutableStateOf(PermissionUtils.canDrawOverlays(context))
+    }
+    var batteryIgnored by remember {
+        mutableStateOf(PermissionUtils.isIgnoringBatteryOptimizations(context))
+    }
+    var cacheCount by remember { mutableIntStateOf(0) }
+
+    // Sandbox test state
+    var sampleInput by remember {
+        mutableStateOf("Hello, what is your best FOB price and lead time for 500 pcs?")
+    }
+    var sampleResult by remember { mutableStateOf<String?>(null) }
+    var isTestingSample by remember { mutableStateOf(false) }
+
+    // Refresh permissions & cache count whenever returning to the app
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                accessibilityGranted = PermissionUtils.isAccessibilityServiceEnabled(context)
+                overlayGranted = PermissionUtils.canDrawOverlays(context)
+                batteryIgnored = PermissionUtils.isIgnoringBatteryOptimizations(context)
+                scope.launch {
+                    cacheCount = withContext(Dispatchers.IO) { app.translationCache.count() }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isReady = (accessibilityGranted || serviceRunning) && overlayGranted
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Master status card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (isReady && settings.enabled) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                }
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        isReady && settings.enabled -> Color(0xFF25D366)
+                                        isReady -> Color(0xFFFFB300)
+                                        else -> Color(0xFFE53935)
+                                    }
+                                )
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = when {
+                                    isReady && settings.enabled -> "实时翻译已就绪"
+                                    isReady -> "实时翻译已暂停"
+                                    else -> "请先完成下方权限开启"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "打开 WhatsApp Business 聊天即自动生效",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Switch(
+                        checked = settings.enabled,
+                        onCheckedChange = { enabled ->
+                            app.settingsRepository.update { it.copy(enabled = enabled) }
+                        }
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        val launched = PermissionUtils.openWhatsAppBusiness(context)
+                        if (!launched) {
+                            Toast.makeText(
+                                context,
+                                "未检测到 WhatsApp Business，请先在手机安装",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Launch,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("启动 WhatsApp Business")
+                }
+            }
+        }
+
+        // Permissions checklist card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "必需权限配置（免 Root）",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+
+                PermissionRow(
+                    icon = Icons.Rounded.Translate,
+                    title = "1. 无障碍服务权限（核心）",
+                    description = "检测 WhatsApp Business 聊天气泡与输入框文本",
+                    granted = accessibilityGranted || serviceRunning,
+                    actionLabel = "去开启",
+                    onClick = { PermissionUtils.openAccessibilitySettings(context) }
+                )
+
+                HorizontalDivider()
+
+                PermissionRow(
+                    icon = Icons.Rounded.Layers,
+                    title = "2. 悬浮窗显示权限（核心）",
+                    description = "在气泡下方贴合展示译文与快捷回复翻译按钮",
+                    granted = overlayGranted,
+                    actionLabel = "去授权",
+                    onClick = { PermissionUtils.openOverlaySettings(context) }
+                )
+
+                HorizontalDivider()
+
+                PermissionRow(
+                    icon = Icons.Rounded.BatteryChargingFull,
+                    title = "3. 忽略电池优化（推荐）",
+                    description = "防止小米/华为/OPPO/vivo 等系统后台清理插件",
+                    granted = batteryIgnored,
+                    actionLabel = "去设置",
+                    onClick = { PermissionUtils.openBatteryOptimizationSettings(context) }
+                )
+            }
+        }
+
+        // Quick translation sandbox test card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "翻译效果快速试测",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+
+                OutlinedTextField(
+                    value = sampleInput,
+                    onValueChange = { sampleInput = it },
+                    label = { Text("输入外语或中文测试当前引擎") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            scope.launch {
+                                isTestingSample = true
+                                sampleResult = null
+                                val res = app.translationManager.translateIncoming(sampleInput)
+                                isTestingSample = false
+                                sampleResult = res.fold(
+                                    onSuccess = { tr ->
+                                        if (tr == null) {
+                                            "无需翻译（已是您的母语或不含有效文字）"
+                                        } else {
+                                            val tag = if (tr.fromCache) "缓存" else tr.engineUsed.shortLabel
+                                            "[${SupportedLanguages.shortLabelFor(tr.detectedSourceLang)}→中 · $tag]\n${tr.translatedText}"
+                                        }
+                                    },
+                                    onFailure = { "翻译失败：${it.message}" }
+                                )
+                                cacheCount = withContext(Dispatchers.IO) { app.translationCache.count() }
+                            }
+                        },
+                        enabled = !isTestingSample && sampleInput.isNotBlank(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("收消息→译中文")
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            scope.launch {
+                                isTestingSample = true
+                                sampleResult = null
+                                val target = if (settings.replyTargetLanguage == SupportedLanguages.AUTO_FOLLOW_CONTACT) {
+                                    settings.fallbackReplyLanguage
+                                } else {
+                                    settings.replyTargetLanguage
+                                }
+                                val res = app.translationManager.translateOutgoing(sampleInput, target)
+                                isTestingSample = false
+                                sampleResult = res.fold(
+                                    onSuccess = { tr ->
+                                        val tag = if (tr.fromCache) "缓存" else tr.engineUsed.shortLabel
+                                        "[回复→${SupportedLanguages.shortLabelFor(target)} · $tag]\n${tr.translatedText}"
+                                    },
+                                    onFailure = { "翻译失败：${it.message}" }
+                                )
+                                cacheCount = withContext(Dispatchers.IO) { app.translationCache.count() }
+                            }
+                        },
+                        enabled = !isTestingSample && sampleInput.isNotBlank(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("发消息→译外语")
+                    }
+                }
+
+                if (isTestingSample) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("正在翻译（离线模式首次会自动下载语言包）...", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                sampleResult?.let { result ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(12.dp)
+                    ) {
+                        Text(text = result, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+
+        // Usage tip & cache card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "本地译文缓存",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "已缓存 $cacheCount 条译文（相同对话不再重复请求 API）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.translationCache.clear() }
+                                cacheCount = 0
+                                Toast.makeText(context, "已清空本地翻译缓存", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("清空")
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "使用小贴士：\n" +
+                        "• 收消息：进入任意 WhatsApp Business 聊天界面，外语气泡下方会自动贴合显示中文译文。\n" +
+                        "• 发消息：直接在输入框打中文，点击输入框上方的绿色「译→EN」悬浮条，即可自动翻译并回填外语（支持一键「撤回」中文，也可拖动位置或点「切换」随时换语言/切引擎）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    granted: Boolean,
+    actionLabel: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (granted) Icons.Rounded.CheckCircle else icon,
+                contentDescription = null,
+                tint = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        if (granted) {
+            Text(
+                text = "已开启",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold
+            )
+        } else {
+            FilledTonalButton(onClick = onClick) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(actionLabel)
+            }
+        }
+    }
+}
