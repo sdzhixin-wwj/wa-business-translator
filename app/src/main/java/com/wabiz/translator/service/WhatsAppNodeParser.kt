@@ -85,6 +85,33 @@ class WhatsAppNodeParser {
         return extractActualInputText(inputNode)
     }
 
+    /**
+     * Detects whether the user is currently inside a WhatsApp Business voice/video call screen.
+     */
+    fun isInCallScreen(root: AccessibilityNodeInfo, packageName: String): Boolean {
+        for (suffix in CALL_VIEW_ID_SUFFIXES) {
+            val found = root.findAccessibilityNodeInfosByViewId("$packageName$suffix")
+            if (!found.isNullOrEmpty() && found.any { it.isVisibleToUser }) {
+                return true
+            }
+        }
+
+        // Fallback heuristic: look for at least two call-control labels (e.g. Mute + Speaker + End call)
+        var callControlHits = 0
+        traverse(root) { node ->
+            if (!node.isVisibleToUser) return@traverse true
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            val txt = node.text?.toString()?.lowercase().orEmpty()
+            val combined = "$desc $txt"
+            if (CALL_CONTROL_KEYWORDS.any { combined.contains(it) }) {
+                callControlHits++
+                if (callControlHits >= 2) return@traverse false
+            }
+            true
+        }
+        return callControlHits >= 2
+    }
+
     private fun extractActualInputText(inputNode: AccessibilityNodeInfo): String {
         val raw = inputNode.text?.toString()?.trim().orEmpty()
         if (raw.isEmpty()) return ""
@@ -339,6 +366,29 @@ class WhatsAppNodeParser {
 
         private val DATE_HEADER_REGEX = Regex(
             "^(today|yesterday|今天|昨天|前天|\\d{4}[-/年]\\d{1,2}[-/月]\\d{1,2}日?|\\d{1,2}月\\d{1,2}日|\\d+\\s+unread\\s+messages?|\\d+\\s*条未读消息)$"
+        )
+
+        private val CALL_VIEW_ID_SUFFIXES = listOf(
+            ":id/end_call_btn",
+            ":id/footer_end_call_btn",
+            ":id/call_end_button",
+            ":id/mute_btn",
+            ":id/speaker_btn",
+            ":id/audio_route_btn",
+            ":id/call_timer"
+        )
+
+        private val CALL_CONTROL_KEYWORDS = listOf(
+            "end call",
+            "挂断",
+            "结束通话",
+            "turn on speaker",
+            "turn off speaker",
+            "扬声器",
+            "免提",
+            "mute",
+            "unmute",
+            "静音"
         )
 
         private val SYSTEM_BANNER_KEYWORDS = listOf(

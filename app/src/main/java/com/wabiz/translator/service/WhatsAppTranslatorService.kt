@@ -3,6 +3,7 @@ package com.wabiz.translator.service
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
 import com.wabiz.translator.TranslatorApplication
+import com.wabiz.translator.call.CallTranslatorOverlay
 import com.wabiz.translator.data.BubbleOverlayItem
 import com.wabiz.translator.data.EngineType
 import com.wabiz.translator.data.OverlayDisplayMode
@@ -32,6 +33,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
 
     private lateinit var bubbleOverlayManager: BubbleOverlayManager
     private lateinit var replyOverlay: ReplyAssistantOverlay
+    private lateinit var callOverlay: CallTranslatorOverlay
 
     private var scanDebounceJob: Job? = null
     private var settingsObserverJob: Job? = null
@@ -40,6 +42,8 @@ class WhatsAppTranslatorService : AccessibilityService() {
     private var lastActiveWhatsAppPackage: String = WHATSAPP_BUSINESS_PACKAGE
     private var lastContactName: String? = null
     private var peekingOriginal: Boolean = false
+    private var callDismissedForCurrentCall: Boolean = false
+    private var wasInCallScreen: Boolean = false
 
     // Backup of original Chinese text before 1-tap outgoing translation (allows 1-tap revert)
     private var lastOriginalOutgoingText: String? = null
@@ -57,9 +61,19 @@ class WhatsAppTranslatorService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeInstance = this
         _isRunning.value = true
 
         bubbleOverlayManager = BubbleOverlayManager(this)
+        callOverlay = CallTranslatorOverlay(
+            context = this,
+            app = app,
+            onClosed = {
+                if (wasInCallScreen) {
+                    callDismissedForCurrentCall = true
+                }
+            }
+        )
         replyOverlay = ReplyAssistantOverlay(
             context = this,
             onTranslateInputClick = { handleOutgoingTranslationClick() },
@@ -95,6 +109,9 @@ class WhatsAppTranslatorService : AccessibilityService() {
                 peekingOriginal = false
                 refreshCurrentScreenOverlay()
                 replyOverlay.showToast("已切换：${app.settingsRepository.current.overlayDisplayMode.displayName}")
+            },
+            onOpenCallTranslator = {
+                openCallTranslatorInternal(lastContactName)
             },
             onToggleEnabled = {
                 val nextEnabled = !app.settingsRepository.current.enabled
@@ -150,11 +167,13 @@ class WhatsAppTranslatorService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         _isRunning.value = false
         scanDebounceJob?.cancel()
         settingsObserverJob?.cancel()
         if (::bubbleOverlayManager.isInitialized) bubbleOverlayManager.destroy()
         if (::replyOverlay.isInitialized) replyOverlay.destroy()
+        if (::callOverlay.isInitialized) callOverlay.destroy()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -178,6 +197,19 @@ class WhatsAppTranslatorService : AccessibilityService() {
                 hideAllOverlays()
             }
             return
+        }
+
+        val inCall = nodeParser.isInCallScreen(root, pkg)
+        if (inCall) {
+            wasInCallScreen = true
+            hideAllOverlays()
+            if (app.settingsRepository.current.enabled && !callDismissedForCurrentCall && !callOverlay.isShowing) {
+                callOverlay.show(lastContactName)
+            }
+            return
+        } else if (wasInCallScreen) {
+            wasInCallScreen = false
+            callDismissedForCurrentCall = false
         }
 
         val dm = resources.displayMetrics
@@ -448,11 +480,27 @@ class WhatsAppTranslatorService : AccessibilityService() {
             lower.contains("gboard")
     }
 
+    private fun openCallTranslatorInternal(contactName: String?) {
+        if (::callOverlay.isInitialized) {
+            callOverlay.show(contactName)
+        }
+    }
+
     companion object {
         const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
         const val WHATSAPP_REGULAR_PACKAGE = "com.whatsapp"
 
+        private var activeInstance: WhatsAppTranslatorService? = null
+
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        fun openCallTranslator(): Boolean {
+            val instance = activeInstance ?: return false
+            instance.serviceScope.launch {
+                instance.openCallTranslatorInternal(instance.lastContactName)
+            }
+            return true
+        }
     }
 }
