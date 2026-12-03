@@ -1,10 +1,13 @@
 package com.wabiz.translator.ui
 
+import android.Manifest
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +31,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -188,7 +193,19 @@ private fun DashboardTab(
     var batteryIgnored by remember {
         mutableStateOf(PermissionUtils.isIgnoringBatteryOptimizations(context))
     }
+    var micGranted by remember {
+        mutableStateOf(PermissionUtils.hasRecordAudioPermission(context))
+    }
     var cacheCount by remember { mutableIntStateOf(0) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        micGranted = granted
+        if (!granted) {
+            Toast.makeText(context, "未授予录音权限，请在系统应用权限中开启麦克风", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // Sandbox test state
     var sampleInput by remember {
@@ -204,6 +221,7 @@ private fun DashboardTab(
                 accessibilityGranted = PermissionUtils.isAccessibilityServiceEnabled(context)
                 overlayGranted = PermissionUtils.canDrawOverlays(context)
                 batteryIgnored = PermissionUtils.isIgnoringBatteryOptimizations(context)
+                micGranted = PermissionUtils.hasRecordAudioPermission(context)
                 scope.launch {
                     cacheCount = withContext(Dispatchers.IO) { app.translationCache.count() }
                 }
@@ -307,6 +325,32 @@ private fun DashboardTab(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("启动 WhatsApp Business")
                 }
+
+                OutlinedButton(
+                    onClick = {
+                        if (!micGranted) {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            return@OutlinedButton
+                        }
+                        val opened = WhatsAppTranslatorService.openCallTranslator()
+                        if (!opened) {
+                            Toast.makeText(
+                                context,
+                                "请先开启下方的「无障碍服务权限」和「悬浮窗权限」",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhoneInTalk,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("打开实时通话翻译浮窗（免提同传）")
+                }
             }
         }
 
@@ -355,6 +399,17 @@ private fun DashboardTab(
                     granted = batteryIgnored,
                     actionLabel = "去设置",
                     onClick = { PermissionUtils.openBatteryOptimizationSettings(context) }
+                )
+
+                HorizontalDivider()
+
+                PermissionRow(
+                    icon = Icons.Rounded.Mic,
+                    title = "4. 麦克风录音权限（通话翻译）",
+                    description = "用于免提通话实时听译对方声音与语音说中文回复",
+                    granted = micGranted,
+                    actionLabel = "去授权",
+                    onClick = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
                 )
             }
         }
