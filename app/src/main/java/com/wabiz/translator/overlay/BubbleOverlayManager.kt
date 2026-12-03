@@ -16,12 +16,16 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.wabiz.translator.data.BubbleOverlayItem
+import com.wabiz.translator.data.OverlayDisplayMode
 import com.wabiz.translator.data.OverlayTheme
 import com.wabiz.translator.data.TranslatorSettings
 
 /**
- * Renders bubble-anchored translation badges directly below foreign message bubbles
- * inside a single full-screen touch-passthrough overlay canvas.
+ * Renders translation cards inside a single full-screen touch-passthrough overlay canvas.
+ * Supports:
+ * 1. IN_PLACE_COVER (default): cleanly covers the original foreign text bubble in-place so
+ *    adjacent messages are NEVER overlapped.
+ * 2. BELOW_BUBBLE: renders compact translation badge directly beneath the original bubble.
  */
 class BubbleOverlayManager(
     private val context: Context,
@@ -71,14 +75,15 @@ class BubbleOverlayManager(
 
         viewport.removeAllViews()
 
-        val minHorizontalMargin = dp(10)
-        val badgeGap = dp(2)
-        val sortedItems = items.sortedBy { it.bounds.bottom }
+        val isInPlace = settings.overlayDisplayMode == OverlayDisplayMode.IN_PLACE_COVER
+        val minHorizontalMargin = dp(8)
+        val sortedItems = items.sortedBy { it.bounds.top }
 
         var lastIncomingBottom = Int.MIN_VALUE
         var lastOutgoingBottom = Int.MIN_VALUE
 
-        for (item in sortedItems) {
+        for (index in sortedItems.indices) {
+            val item = sortedItems[index]
             val displayText = when {
                 !item.translatedText.isNullOrBlank() -> item.translatedText
                 item.isLoading -> "翻译中..."
@@ -86,45 +91,80 @@ class BubbleOverlayManager(
                 else -> continue
             }
 
+            // Look ahead at the next bubble's top so we never spill over into the next message
+            val nextBubbleTop = sortedItems.getOrNull(index + 1)?.bounds?.top
+            val availableHeightPx = if (isInPlace && nextBubbleTop != null) {
+                (nextBubbleTop - item.bounds.top - dp(4)).coerceAtLeast(item.bounds.height() + dp(4))
+            } else {
+                Int.MAX_VALUE
+            }
+
             val badgeView = buildBadgeView(
                 text = displayText,
                 sourceLangLabel = item.sourceLangLabel,
                 isLoading = item.isLoading,
                 isError = !item.errorText.isNullOrBlank() && item.translatedText.isNullOrBlank(),
+                isInPlace = isInPlace,
+                minHeightPx = if (isInPlace) item.bounds.height() + dp(4) else 0,
                 settings = settings
             )
 
-            val maxBadgeWidth = (screenWidth * 0.78f).toInt()
-                .coerceAtLeast(item.bounds.width().coerceAtMost(screenWidth - minHorizontalMargin * 2))
+            val maxBadgeWidth = if (isInPlace) {
+                maxOf(item.bounds.width() + dp(12), (screenWidth * 0.72f).toInt())
+                    .coerceAtMost(screenWidth - minHorizontalMargin * 2)
+            } else {
+                (screenWidth * 0.78f).toInt()
+                    .coerceAtLeast(item.bounds.width().coerceAtMost(screenWidth - minHorizontalMargin * 2))
+            }
 
             badgeView.measure(
                 View.MeasureSpec.makeMeasureSpec(maxBadgeWidth, View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             )
-            val measuredW = badgeView.measuredWidth.coerceAtMost(maxBadgeWidth)
-            val measuredH = badgeView.measuredHeight
+
+            val targetWidth = if (isInPlace) {
+                maxOf(badgeView.measuredWidth, item.bounds.width() + dp(8))
+                    .coerceAtMost(maxBadgeWidth)
+            } else {
+                badgeView.measuredWidth.coerceAtMost(maxBadgeWidth)
+            }
+
+            // Re-measure with exact width if widened to cover original bubble
+            badgeView.measure(
+                View.MeasureSpec.makeMeasureSpec(targetWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val measuredH = badgeView.measuredHeight.coerceAtMost(availableHeightPx)
 
             val rawLeft = if (item.isIncoming) {
-                (item.bounds.left - offsetX).coerceIn(
+                val baseLeft = if (isInPlace) item.bounds.left - offsetX - dp(4) else item.bounds.left - offsetX
+                baseLeft.coerceIn(
                     minHorizontalMargin,
-                    (screenWidth - measuredW - minHorizontalMargin).coerceAtLeast(minHorizontalMargin)
+                    (screenWidth - targetWidth - minHorizontalMargin).coerceAtLeast(minHorizontalMargin)
                 )
             } else {
-                (item.bounds.right - offsetX - measuredW).coerceIn(
+                val baseRight = if (isInPlace) item.bounds.right - offsetX + dp(4) else item.bounds.right - offsetX
+                (baseRight - targetWidth).coerceIn(
                     minHorizontalMargin,
-                    (screenWidth - measuredW - minHorizontalMargin).coerceAtLeast(minHorizontalMargin)
+                    (screenWidth - targetWidth - minHorizontalMargin).coerceAtLeast(minHorizontalMargin)
                 )
             }
 
-            var relativeTop = (item.bounds.bottom - viewportTop) + badgeGap
-            // Prevent vertical collision with the immediately preceding badge on the same side
-            val prevBottom = if (item.isIncoming) lastIncomingBottom else lastOutgoingBottom
-            if (relativeTop < prevBottom + dp(2)) {
-                relativeTop = prevBottom + dp(2)
+            var relativeTop = if (isInPlace) {
+                (item.bounds.top - viewportTop) - dp(2)
+            } else {
+                (item.bounds.bottom - viewportTop) + dp(2)
             }
 
-            // Skip badges that fall completely outside the chat viewport
-            if (relativeTop >= clippedHeight - dp(6) || relativeTop + measuredH <= 0) {
+            val prevBottom = if (item.isIncoming) lastIncomingBottom else lastOutgoingBottom
+            if (!isInPlace && relativeTop < prevBottom + dp(2)) {
+                relativeTop = prevBottom + dp(2)
+            } else if (isInPlace && relativeTop < prevBottom) {
+                relativeTop = prevBottom
+            }
+
+            // Skip badges completely outside chat viewport
+            if (relativeTop >= clippedHeight - dp(4) || relativeTop + measuredH <= 0) {
                 continue
             }
 
@@ -134,7 +174,10 @@ class BubbleOverlayManager(
                 lastOutgoingBottom = relativeTop + measuredH
             }
 
-            val lp = FrameLayout.LayoutParams(measuredW, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+            val lp = FrameLayout.LayoutParams(
+                targetWidth,
+                if (measuredH < badgeView.measuredHeight) measuredH else FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
                 leftMargin = rawLeft
                 topMargin = relativeTop
             }
@@ -217,18 +260,21 @@ class BubbleOverlayManager(
         sourceLangLabel: String?,
         isLoading: Boolean,
         isError: Boolean,
+        isInPlace: Boolean,
+        minHeightPx: Int,
         settings: TranslatorSettings
     ): View {
         val isDark = settings.overlayTheme == OverlayTheme.DARK_GLASS
         val bgBaseColor = when {
             isError -> if (isDark) Color.parseColor("#3B1F22") else Color.parseColor("#FFF0F0")
-            isDark -> Color.parseColor("#18252C")
+            isDark -> Color.parseColor("#1C2B33")
+            isInPlace -> Color.parseColor("#F7FCF8")
             else -> Color.parseColor("#EDF9F0")
         }
         val strokeColor = when {
             isError -> Color.parseColor("#E57373")
             isDark -> Color.parseColor("#2E5348")
-            else -> Color.parseColor("#A5DFB9")
+            else -> Color.parseColor("#BCE6CA")
         }
         val accentColor = when {
             isError -> Color.parseColor("#EF5350")
@@ -239,10 +285,16 @@ class BubbleOverlayManager(
             isError -> if (isDark) Color.parseColor("#FFCDD2") else Color.parseColor("#B71C1C")
             isLoading -> if (isDark) Color.parseColor("#9EB5AD") else Color.parseColor("#546E63")
             isDark -> Color.parseColor("#F1F7F4")
-            else -> Color.parseColor("#132A20")
+            else -> Color.parseColor("#111B21")
         }
 
-        val alphaInt = (settings.overlayAlpha.coerceIn(0.65f, 1.0f) * 255).toInt()
+        // In cover mode, enforce near-opaque background so original letters underneath don't bleed through
+        val effectiveAlpha = if (isInPlace) {
+            settings.overlayAlpha.coerceIn(0.95f, 1.0f)
+        } else {
+            settings.overlayAlpha.coerceIn(0.65f, 1.0f)
+        }
+        val alphaInt = (effectiveAlpha * 255).toInt()
         val bgColorWithAlpha = Color.argb(
             alphaInt,
             Color.red(bgBaseColor),
@@ -261,31 +313,28 @@ class BubbleOverlayManager(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             this.background = background
-            setPadding(dp(7), dp(4), dp(9), dp(4))
-            elevation = dp(2).toFloat()
+            setPadding(dp(6), dp(3), dp(8), dp(3))
+            if (minHeightPx > 0) {
+                minimumHeight = minHeightPx
+            }
+            elevation = dp(1).toFloat()
         }
 
-        // Left WhatsApp green accent bar
         val accentBar = View(context).apply {
-            val barBg = GradientDrawable().apply {
+            this.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(2).toFloat()
                 setColor(accentColor)
             }
-            this.background = barBg
         }
         container.addView(
             accentBar,
             LinearLayout.LayoutParams(dp(3), LinearLayout.LayoutParams.MATCH_PARENT).apply {
                 rightMargin = dp(6)
-                topMargin = dp(1)
-                bottomMargin = dp(1)
+                topMargin = dp(2)
+                bottomMargin = dp(2)
             }
         )
-
-        val textColumn = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
 
         val finalDisplay = if (!sourceLangLabel.isNullOrBlank() && !isLoading && !isError) {
             "[$sourceLangLabel] $text"
@@ -300,12 +349,14 @@ class BubbleOverlayManager(
             if (isLoading) {
                 setTypeface(typeface, Typeface.ITALIC)
             }
-            maxLines = 4
+            maxLines = if (isInPlace) 8 else 3
             ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1.08f)
+            setLineSpacing(0f, 1.06f)
         }
-        textColumn.addView(tv)
-        container.addView(textColumn)
+        container.addView(
+            tv,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
 
         return container
     }

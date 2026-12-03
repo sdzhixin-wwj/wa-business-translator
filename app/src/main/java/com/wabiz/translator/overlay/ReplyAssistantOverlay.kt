@@ -18,28 +18,34 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.wabiz.translator.data.EngineType
+import com.wabiz.translator.data.OverlayDisplayMode
 import com.wabiz.translator.data.SupportedLanguages
 import com.wabiz.translator.data.TranslatorSettings
 import kotlin.math.abs
 
 /**
- * Compact draggable floating bar anchored near the WhatsApp Business composer:
- * - 1-tap translate typed Chinese -> customer's foreign language and fill back into composer
- * - 1-tap revert back to original Chinese text if user wants to tweak wording
- * - Quick menu to switch target language, toggle ML Kit / LLM engine, or pause live overlays
+ * Compact draggable floating bar anchored neatly just above the bottom-right WhatsApp composer:
+ * - 1-tap "原文/看译" toggle to instantly peek at original foreign bubbles
+ * - 1-tap "译→XX" to translate typed Chinese -> customer language and fill back into composer
+ * - 1-tap "撤回" to revert back to original Chinese text
+ * - Quick menu to switch target language, toggle engine, switch display mode, or reset position
  */
 class ReplyAssistantOverlay(
     private val context: Context,
     private val onTranslateInputClick: () -> Unit,
     private val onRevertOriginalClick: () -> Unit,
+    private val onTogglePeekOriginalClick: () -> Unit,
     private val onSelectTargetLanguage: (String) -> Unit,
     private val onToggleEngine: () -> Unit,
+    private val onToggleDisplayMode: () -> Unit,
     private val onToggleEnabled: () -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = context.resources.displayMetrics.density
 
     private var rootContainer: LinearLayout? = null
+    private var pillBarView: LinearLayout? = null
+    private var peekOriginalButton: TextView? = null
     private var translateButton: TextView? = null
     private var revertButton: TextView? = null
     private var menuButton: TextView? = null
@@ -48,8 +54,10 @@ class ReplyAssistantOverlay(
 
     private var isAttached = false
     private var isTranslating = false
+    private var isPeekingOriginal = false
     private var hasRevertBackup = false
     private var userDraggedPosition = false
+    private var lastInputBounds: Rect? = null
     private var currentTargetLangCode: String = "en"
     private var currentSettings: TranslatorSettings = TranslatorSettings()
 
@@ -57,11 +65,16 @@ class ReplyAssistantOverlay(
         inputBounds: Rect?,
         resolvedTargetLang: String,
         settings: TranslatorSettings,
-        canRevert: Boolean
+        canRevert: Boolean,
+        peekingOriginal: Boolean
     ) {
         currentTargetLangCode = resolvedTargetLang
         currentSettings = settings
         hasRevertBackup = canRevert
+        isPeekingOriginal = peekingOriginal
+        if (inputBounds != null) {
+            lastInputBounds = Rect(inputBounds)
+        }
 
         ensureAttached()
         val root = rootContainer ?: return
@@ -69,16 +82,9 @@ class ReplyAssistantOverlay(
 
         updateButtonLabels()
 
-        // Auto-position cleanly right above the WhatsApp composer bar unless user dragged it manually
-        if (!userDraggedPosition && inputBounds != null && windowParams != null) {
-            val screenWidth = context.resources.displayMetrics.widthPixels
-            val desiredX = (screenWidth - dp(156)).coerceAtLeast(dp(12))
-            val desiredY = (inputBounds.top - dp(48)).coerceAtLeast(dp(96))
-            if (abs(windowParams!!.y - desiredY) > dp(12)) {
-                windowParams!!.x = desiredX
-                windowParams!!.y = desiredY
-                runCatching { windowManager.updateViewLayout(root, windowParams) }
-            }
+        // Always dock cleanly just above the bottom-right of WhatsApp composer (unless user manually dragged it)
+        if (!userDraggedPosition && lastInputBounds != null && quickMenuContainer?.visibility != View.VISIBLE) {
+            dockAboveComposer(lastInputBounds!!)
         }
     }
 
@@ -106,12 +112,37 @@ class ReplyAssistantOverlay(
             runCatching { windowManager.removeViewImmediate(rootContainer) }
         }
         rootContainer = null
+        pillBarView = null
+        peekOriginalButton = null
         translateButton = null
         revertButton = null
         menuButton = null
         quickMenuContainer = null
         windowParams = null
         isAttached = false
+    }
+
+    private fun dockAboveComposer(inputBounds: Rect) {
+        val root = rootContainer ?: return
+        val params = windowParams ?: return
+        val pill = pillBarView ?: return
+
+        pill.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val pillH = pill.measuredHeight.coerceAtLeast(dp(30))
+        val screenHeight = context.resources.displayMetrics.heightPixels
+
+        val desiredX = dp(8) // Right margin because Gravity is TOP | END
+        val desiredY = (inputBounds.top - pillH - dp(6))
+            .coerceIn(dp(80), (screenHeight - pillH - dp(56)).coerceAtLeast(dp(80)))
+
+        if (params.x != desiredX || abs(params.y - desiredY) > dp(4)) {
+            params.x = desiredX
+            params.y = desiredY
+            runCatching { windowManager.updateViewLayout(root, params) }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -129,7 +160,6 @@ class ReplyAssistantOverlay(
             gravity = Gravity.END
         }
 
-        // Expandable quick menu (sits above the pill when opened)
         val menuPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -144,79 +174,74 @@ class ReplyAssistantOverlay(
         }
         outerColumn.addView(
             menuPanel,
-            LinearLayout.LayoutParams(dp(196), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            LinearLayout.LayoutParams(dp(208), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(6)
             }
         )
         quickMenuContainer = menuPanel
 
-        // Main compact horizontal pill
+        // Slim, non-intrusive pill bar
         val pillBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(20).toFloat()
-                setColor(Color.parseColor("#EE075E54"))
-                setStroke(dp(1), Color.parseColor("#25D366"))
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#DC075E54"))
+                setStroke(dp(1), Color.parseColor("#8825D366"))
             }
-            setPadding(dp(6), dp(5), dp(6), dp(5))
-            elevation = dp(5).toFloat()
+            setPadding(dp(5), dp(3), dp(5), dp(3))
+            elevation = dp(4).toFloat()
         }
+        pillBarView = pillBar
+
+        // 1-tap Peek Original / Show Translation button
+        val peekBtn = TextView(context).apply {
+            text = "原文"
+            setTextColor(Color.parseColor("#D8F5E5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setOnClickListener {
+                closeQuickMenu()
+                onTogglePeekOriginalClick()
+            }
+        }
+        pillBar.addView(peekBtn)
+        peekOriginalButton = peekBtn
+
+        pillBar.addView(createVerticalDivider())
 
         val revertBtn = TextView(context).apply {
             text = "撤回"
-            setTextColor(Color.parseColor("#E0F2F1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(dp(7), dp(3), dp(7), dp(3))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#33FFFFFF"))
-            }
+            setTextColor(Color.parseColor("#FFE082"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
             visibility = View.GONE
             setOnClickListener {
                 closeQuickMenu()
                 onRevertOriginalClick()
             }
         }
-        pillBar.addView(
-            revertBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                rightMargin = dp(4)
-            }
-        )
+        pillBar.addView(revertBtn)
         revertButton = revertBtn
 
         val mainBtn = TextView(context).apply {
             text = "译→EN"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setPadding(dp(7), dp(2), dp(7), dp(2))
         }
         pillBar.addView(mainBtn)
         translateButton = mainBtn
 
-        val divider = View(context).apply {
-            setBackgroundColor(Color.parseColor("#44FFFFFF"))
-        }
-        pillBar.addView(
-            divider,
-            LinearLayout.LayoutParams(dp(1), dp(16)).apply {
-                leftMargin = dp(2)
-                rightMargin = dp(2)
-            }
-        )
+        pillBar.addView(createVerticalDivider())
 
         val settingsBtn = TextView(context).apply {
-            text = "切换"
+            text = "⚙"
             setTextColor(Color.parseColor("#C8F7D6"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(dp(6), dp(3), dp(6), dp(3))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(5), dp(2), dp(5), dp(2))
             setOnClickListener { toggleQuickMenu() }
         }
         pillBar.addView(settingsBtn)
@@ -235,12 +260,13 @@ class ReplyAssistantOverlay(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth - dp(156)).coerceAtLeast(dp(12))
-            y = (screenHeight * 0.68f).toInt()
+            // Anchor to TOP | END so x represents right margin (prevents jumping when width changes)
+            gravity = Gravity.TOP or Gravity.END
+            x = dp(8)
+            y = (screenHeight * 0.82f).toInt()
         }
 
-        // Allow smooth dragging on the main button while distinguishing taps from drags
+        // Smooth dragging on the main button
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -264,8 +290,9 @@ class ReplyAssistantOverlay(
                     if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
                         isDragging = true
                         userDraggedPosition = true
-                        params.x = (initialX + dx).coerceIn(dp(6), screenWidth - dp(80))
-                        params.y = (initialY + dy).coerceIn(dp(60), screenHeight - dp(80))
+                        // Gravity.END: dragging right decreases right-margin x
+                        params.x = (initialX - dx).coerceIn(dp(4), screenWidth - dp(90))
+                        params.y = (initialY + dy).coerceIn(dp(60), screenHeight - dp(60))
                         runCatching { windowManager.updateViewLayout(outerColumn, params) }
                     }
                     true
@@ -291,6 +318,16 @@ class ReplyAssistantOverlay(
         }
     }
 
+    private fun createVerticalDivider(): View {
+        return View(context).apply {
+            setBackgroundColor(Color.parseColor("#44FFFFFF"))
+            layoutParams = LinearLayout.LayoutParams(dp(1), dp(13)).apply {
+                leftMargin = dp(2)
+                rightMargin = dp(2)
+            }
+        }
+    }
+
     private fun updateButtonLabels() {
         val shortTarget = SupportedLanguages.shortLabelFor(currentTargetLangCode)
         translateButton?.text = when {
@@ -298,7 +335,21 @@ class ReplyAssistantOverlay(
             else -> "译→$shortTarget"
         }
         revertButton?.visibility = if (hasRevertBackup && !isTranslating) View.VISIBLE else View.GONE
-        menuButton?.text = if (currentSettings.enabled) "切换" else "已暂停"
+
+        peekOriginalButton?.apply {
+            text = when {
+                !currentSettings.enabled -> "已暂停"
+                isPeekingOriginal -> "看译"
+                else -> "原文"
+            }
+            setTextColor(
+                if (isPeekingOriginal || !currentSettings.enabled) {
+                    Color.parseColor("#FFE082")
+                } else {
+                    Color.parseColor("#D8F5E5")
+                }
+            )
+        }
     }
 
     private fun toggleQuickMenu() {
@@ -309,19 +360,34 @@ class ReplyAssistantOverlay(
         }
         rebuildQuickMenu(menu)
         menu.visibility = View.VISIBLE
+
+        // Shift window up so menu opens upward cleanly without covering the input bar
+        val root = rootContainer ?: return
+        val params = windowParams ?: return
+        menu.measure(
+            View.MeasureSpec.makeMeasureSpec(dp(208), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val menuH = menu.measuredHeight + dp(6)
+        params.y = (params.y - menuH).coerceAtLeast(dp(64))
+        runCatching { windowManager.updateViewLayout(root, params) }
     }
 
     private fun closeQuickMenu() {
-        quickMenuContainer?.visibility = View.GONE
+        val menu = quickMenuContainer ?: return
+        if (menu.visibility != View.VISIBLE) return
+        menu.visibility = View.GONE
+        if (!userDraggedPosition && lastInputBounds != null) {
+            dockAboveComposer(lastInputBounds!!)
+        }
     }
 
     private fun rebuildQuickMenu(menu: LinearLayout) {
         menu.removeAllViews()
 
-        // 1. Toggle bubble live translation
         menu.addView(
             createMenuItem(
-                label = if (currentSettings.enabled) "⏸ 暂停气泡实时翻译" else "▶ 恢复气泡实时翻译",
+                label = if (currentSettings.enabled) "⏸ 暂停自动翻译" else "▶ 恢复自动翻译",
                 highlight = !currentSettings.enabled
             ) {
                 closeQuickMenu()
@@ -329,11 +395,22 @@ class ReplyAssistantOverlay(
             }
         )
 
-        // 2. Toggle Engine (ML Kit <-> LLM API)
-        val engineLabel = if (currentSettings.engineType == EngineType.ML_KIT) {
-            "⚡ 当前: 离线翻译 (点此切大模型)"
+        val modeLabel = if (currentSettings.overlayDisplayMode == OverlayDisplayMode.IN_PLACE_COVER) {
+            "📐 显示: 原位覆盖 (点此切气泡下方)"
         } else {
-            "🤖 当前: 大模型API (点此切离线)"
+            "📐 显示: 气泡下方 (点此切原位覆盖)"
+        }
+        menu.addView(
+            createMenuItem(label = modeLabel, highlight = false) {
+                closeQuickMenu()
+                onToggleDisplayMode()
+            }
+        )
+
+        val engineLabel = if (currentSettings.engineType == EngineType.ML_KIT) {
+            "⚡ 引擎: 离线 ML Kit (切大模型)"
+        } else {
+            "🤖 引擎: 大模型 API (切离线)"
         }
         menu.addView(
             createMenuItem(label = engineLabel, highlight = false) {
@@ -342,7 +419,16 @@ class ReplyAssistantOverlay(
             }
         )
 
-        // Divider + Language section header
+        if (userDraggedPosition) {
+            menu.addView(
+                createMenuItem(label = "📍 重置悬浮条回输入框上方", highlight = true) {
+                    userDraggedPosition = false
+                    closeQuickMenu()
+                    lastInputBounds?.let { dockAboveComposer(it) }
+                }
+            )
+        }
+
         menu.addView(
             TextView(context).apply {
                 text = "回复翻译目标语言："
@@ -387,16 +473,16 @@ class ReplyAssistantOverlay(
         }
 
         scrollView.addView(langList)
-        menu.addView(scrollView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(170)))
+        menu.addView(scrollView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(156)))
     }
 
     private fun createMenuItem(label: String, highlight: Boolean, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
             setTextColor(if (highlight) Color.parseColor("#25D366") else Color.parseColor("#ECF4F1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             if (highlight) setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setPadding(dp(6), dp(5), dp(6), dp(5))
             setOnClickListener { onClick() }
         }
     }
