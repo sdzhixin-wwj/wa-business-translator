@@ -38,6 +38,7 @@ class ReplyAssistantOverlay(
     private val onSelectTargetLanguage: (String) -> Unit,
     private val onToggleEngine: () -> Unit,
     private val onToggleDisplayMode: () -> Unit,
+    private val onOpenCallTranslator: () -> Unit,
     private val onToggleEnabled: () -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -384,6 +385,16 @@ class ReplyAssistantOverlay(
 
     private fun rebuildQuickMenu(menu: LinearLayout) {
         menu.removeAllViews()
+
+        menu.addView(
+            createMenuItem(
+                label = "📞 打开实时通话翻译浮窗",
+                highlight = true
+            ) {
+                closeQuickMenu()
+                onOpenCallTranslator()
+            }
+        )
 
         menu.addView(
             createMenuItem(
