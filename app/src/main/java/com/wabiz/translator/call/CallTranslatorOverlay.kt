@@ -38,7 +38,8 @@ import kotlin.math.abs
 class CallTranslatorOverlay(
     private val context: Context,
     private val app: TranslatorApplication,
-    private val onClosed: () -> Unit = {}
+    private val onClosed: () -> Unit = {},
+    private val onExpandedVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = context.resources.displayMetrics.density
@@ -86,6 +87,9 @@ class CallTranslatorOverlay(
     val isShowing: Boolean
         get() = isAttached && rootFrame?.visibility == View.VISIBLE
 
+    val isExpandedShowing: Boolean
+        get() = isShowing && !isMinimized
+
     fun show(contactName: String? = null) {
         activeContactName = contactName
         targetForeignLang = app.settingsRepository.resolveReplyTargetLanguage(contactName)
@@ -105,6 +109,7 @@ class CallTranslatorOverlay(
         stopAllAudio()
         setTypingBarVisible(false)
         rootFrame?.visibility = View.GONE
+        onExpandedVisibilityChanged(false)
     }
 
     fun destroy() {
@@ -875,6 +880,7 @@ class CallTranslatorOverlay(
         expandedPanel?.visibility = if (minimized) View.GONE else View.VISIBLE
         minimizedPill?.visibility = if (minimized) View.VISIBLE else View.GONE
         minimizedPill?.text = if (isListeningCustomer) "📞 听译中" else "📞 同传"
+        onExpandedVisibilityChanged(isShowing && !minimized)
     }
 
     private fun cycleTargetLanguage() {
