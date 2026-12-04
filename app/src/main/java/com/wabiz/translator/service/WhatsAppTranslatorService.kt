@@ -63,6 +63,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
         super.onServiceConnected()
         activeInstance = this
         _isRunning.value = true
+        KeepAliveService.start(this)
 
         bubbleOverlayManager = BubbleOverlayManager(this)
         callOverlay = CallTranslatorOverlay(
@@ -166,9 +167,17 @@ class WhatsAppTranslatorService : AccessibilityService() {
         hideAllOverlays()
     }
 
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        _isRunning.value = false
+        KeepAliveService.stop(this)
+        hideAllOverlays()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         if (activeInstance === this) activeInstance = null
         _isRunning.value = false
+        KeepAliveService.stop(this)
         scanDebounceJob?.cancel()
         settingsObserverJob?.cancel()
         if (::bubbleOverlayManager.isInitialized) bubbleOverlayManager.destroy()
