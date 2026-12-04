@@ -173,7 +173,7 @@ data class TranslatorSettings(
     val overlayTheme: OverlayTheme = OverlayTheme.WHATSAPP_LIGHT,
     val overlayDisplayMode: OverlayDisplayMode = OverlayDisplayMode.IN_PLACE_COVER,
     val overlayFontSizeSp: Float = 13.0f,
-    val overlayAlpha: Float = 0.96f,
+    val overlayAlpha: Float = 0.88f,
     // LLM settings
     val llmPresetId: String = "deepseek",
     val llmBaseUrl: String = "https://api.deepseek.com/v1",

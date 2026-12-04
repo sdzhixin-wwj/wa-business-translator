@@ -49,7 +49,7 @@ class SettingsRepository(context: Context) {
             overlayDisplayMode = runCatching { OverlayDisplayMode.valueOf(displayModeName) }
                 .getOrDefault(OverlayDisplayMode.IN_PLACE_COVER),
             overlayFontSizeSp = prefs.getFloat(KEY_OVERLAY_FONT_SIZE, 13.0f).coerceIn(10f, 18f),
-            overlayAlpha = prefs.getFloat(KEY_OVERLAY_ALPHA, 0.96f).coerceIn(0.65f, 1.0f),
+            overlayAlpha = prefs.getFloat(KEY_OVERLAY_ALPHA, 0.88f).coerceIn(0.55f, 1.0f),
             llmPresetId = prefs.getString(KEY_LLM_PRESET, "deepseek") ?: "deepseek",
             llmBaseUrl = prefs.getString(KEY_LLM_BASE_URL, "https://api.deepseek.com/v1")
                 ?: "https://api.deepseek.com/v1",
