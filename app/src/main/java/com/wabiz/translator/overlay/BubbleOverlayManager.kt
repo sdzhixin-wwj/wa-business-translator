@@ -7,7 +7,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.provider.Settings
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -22,14 +21,18 @@ import com.wabiz.translator.data.TranslatorSettings
 
 /**
  * Renders translation cards inside a single full-screen touch-passthrough overlay canvas.
+ * Uses TYPE_ACCESSIBILITY_OVERLAY by default so Android 12+ does not force 80% opacity capping
+ * (eliminating text ghosting in IN_PLACE_COVER mode).
+ *
  * Supports:
- * 1. IN_PLACE_COVER (default): cleanly covers the original foreign text bubble in-place so
- *    adjacent messages are NEVER overlapped.
- * 2. BELOW_BUBBLE: renders compact translation badge directly beneath the original bubble.
+ * 1. IN_PLACE_COVER (default): solidly covers the original foreign text bubble in-place from the
+ *    top of its visible region with full untruncated translation.
+ * 2. BELOW_BUBBLE: renders full translation badge below the bubble, clamping cleanly inside the
+ *    visible chat viewport bottom when a long message extends to or past the bottom edge.
  */
 class BubbleOverlayManager(
     private val context: Context,
-    private val preferAccessibilityOverlay: Boolean = false
+    private val preferAccessibilityOverlay: Boolean = true
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = context.resources.displayMetrics.density
@@ -59,7 +62,6 @@ class BubbleOverlayManager(
         val sortedItems = items.sortedBy { it.bounds.top }
         val signature = buildRenderSignature(sortedItems, viewportTop, viewportBottom, settings)
         if (!animateFadeIn && root.visibility == View.VISIBLE && signature == lastRenderSignature) {
-            // Static jitter lock: skip redundant redraw when positions and texts haven't meaningfully changed
             return
         }
         lastRenderSignature = signature
@@ -108,12 +110,19 @@ class BubbleOverlayManager(
                 else -> continue
             }
 
-            // Look ahead at the next bubble's top so we never spill over into the next message
+            // Compute visible region of this bubble within the chat viewport
+            val visibleBubbleTop = maxOf(item.bounds.top, viewportTop)
+            val visibleBubbleBottom = minOf(item.bounds.bottom, viewportBottom)
+            val visibleBubbleHeight = (visibleBubbleBottom - visibleBubbleTop).coerceAtLeast(dp(20))
+
+            // For in-place cover, prevent spilling into the next bubble below
             val nextBubbleTop = sortedItems.getOrNull(index + 1)?.bounds?.top
-            val availableHeightPx = if (isInPlace && nextBubbleTop != null) {
-                (nextBubbleTop - item.bounds.top - dp(4)).coerceAtLeast(item.bounds.height() + dp(4))
+            val maxAllowedHeightPx = if (isInPlace && nextBubbleTop != null) {
+                (nextBubbleTop - visibleBubbleTop - dp(4))
+                    .coerceAtLeast(visibleBubbleHeight + dp(4))
+                    .coerceAtMost(clippedHeight - dp(4))
             } else {
-                Int.MAX_VALUE
+                (clippedHeight - dp(8)).coerceAtLeast(dp(60))
             }
 
             val badgeView = buildBadgeView(
@@ -122,15 +131,15 @@ class BubbleOverlayManager(
                 isLoading = item.isLoading,
                 isError = !item.errorText.isNullOrBlank() && item.translatedText.isNullOrBlank(),
                 isInPlace = isInPlace,
-                minHeightPx = if (isInPlace) item.bounds.height() + dp(4) else 0,
+                minHeightPx = if (isInPlace) visibleBubbleHeight + dp(4) else 0,
                 settings = settings
             )
 
             val maxBadgeWidth = if (isInPlace) {
-                maxOf(item.bounds.width() + dp(12), (screenWidth * 0.72f).toInt())
+                maxOf(item.bounds.width() + dp(12), (screenWidth * 0.78f).toInt())
                     .coerceAtMost(screenWidth - minHorizontalMargin * 2)
             } else {
-                (screenWidth * 0.78f).toInt()
+                (screenWidth * 0.84f).toInt()
                     .coerceAtLeast(item.bounds.width().coerceAtMost(screenWidth - minHorizontalMargin * 2))
             }
 
@@ -146,12 +155,12 @@ class BubbleOverlayManager(
                 badgeView.measuredWidth.coerceAtMost(maxBadgeWidth)
             }
 
-            // Re-measure with exact width if widened to cover original bubble
             badgeView.measure(
                 View.MeasureSpec.makeMeasureSpec(targetWidth, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             )
-            val measuredH = badgeView.measuredHeight.coerceAtMost(availableHeightPx)
+            val naturalH = badgeView.measuredHeight
+            val finalH = naturalH.coerceAtMost(maxAllowedHeightPx)
 
             val rawLeft = if (item.isIncoming) {
                 val baseLeft = if (isInPlace) item.bounds.left - offsetX - dp(4) else item.bounds.left - offsetX
@@ -168,32 +177,48 @@ class BubbleOverlayManager(
             }
 
             var relativeTop = if (isInPlace) {
-                (item.bounds.top - viewportTop) - dp(2)
+                // Anchor to top of the visible portion of the bubble so tall messages always show full Chinese cleanly
+                ((visibleBubbleTop - viewportTop) - dp(2)).coerceAtLeast(0)
             } else {
-                (item.bounds.bottom - viewportTop) + dp(2)
+                val belowY = (item.bounds.bottom - viewportTop) + dp(2)
+                // If this bubble reaches near/past the viewport bottom, dock its translation inside
+                // the bottom of the visible chat area instead of dropping it off-screen!
+                if (belowY + finalH > clippedHeight - dp(6)) {
+                    (clippedHeight - finalH - dp(6)).coerceAtLeast(dp(4))
+                } else {
+                    belowY
+                }
             }
 
             val prevBottom = if (item.isIncoming) lastIncomingBottom else lastOutgoingBottom
-            if (!isInPlace && relativeTop < prevBottom + dp(2)) {
-                relativeTop = prevBottom + dp(2)
-            } else if (isInPlace && relativeTop < prevBottom) {
-                relativeTop = prevBottom
+            if (isInPlace) {
+                if (relativeTop < prevBottom) {
+                    relativeTop = prevBottom
+                }
+            } else {
+                if (relativeTop < prevBottom + dp(2)) {
+                    // Push below previous badge unless that would push completely off the bottom
+                    val pushed = prevBottom + dp(2)
+                    if (pushed + dp(24) < clippedHeight) {
+                        relativeTop = pushed
+                    }
+                }
             }
 
-            // Skip badges completely outside chat viewport
-            if (relativeTop >= clippedHeight - dp(4) || relativeTop + measuredH <= 0) {
+            // Skip only if genuinely outside the visible chat viewport
+            if (relativeTop >= clippedHeight - dp(4) || relativeTop + finalH <= 0) {
                 continue
             }
 
             if (item.isIncoming) {
-                lastIncomingBottom = relativeTop + measuredH
+                lastIncomingBottom = relativeTop + finalH
             } else {
-                lastOutgoingBottom = relativeTop + measuredH
+                lastOutgoingBottom = relativeTop + finalH
             }
 
             val lp = FrameLayout.LayoutParams(
                 targetWidth,
-                if (measuredH < badgeView.measuredHeight) measuredH else FrameLayout.LayoutParams.WRAP_CONTENT
+                if (finalH < naturalH) finalH else FrameLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 leftMargin = rawLeft
                 topMargin = relativeTop
@@ -236,7 +261,6 @@ class BubbleOverlayManager(
         sb.append(settings.overlayFontSizeSp).append('|')
         sb.append(settings.overlayAlpha).append(';')
         for (item in sortedItems) {
-            // Quantize bounds by 3px so sub-pixel jitter does not trigger unnecessary redraws
             sb.append(item.bounds.left / 3).append(',')
                 .append(item.bounds.top / 3).append(',')
                 .append(item.bounds.right / 3).append(',')
@@ -325,8 +349,8 @@ class BubbleOverlayManager(
         val isDark = settings.overlayTheme == OverlayTheme.DARK_GLASS
         val bgBaseColor = when {
             isError -> if (isDark) Color.parseColor("#3B1F22") else Color.parseColor("#FFF0F0")
-            isDark -> Color.parseColor("#1C2B33")
-            isInPlace -> Color.parseColor("#F7FCF8")
+            isDark -> Color.parseColor("#1D2B33")
+            isInPlace -> Color.parseColor("#F4FBF6")
             else -> Color.parseColor("#EDF9F0")
         }
         val strokeColor = when {
@@ -346,12 +370,8 @@ class BubbleOverlayManager(
             else -> Color.parseColor("#111B21")
         }
 
-        // In cover mode, enforce near-opaque background so original letters underneath don't bleed through
-        val effectiveAlpha = if (isInPlace) {
-            settings.overlayAlpha.coerceIn(0.95f, 1.0f)
-        } else {
-            settings.overlayAlpha.coerceIn(0.65f, 1.0f)
-        }
+        // Solid opaque background in cover mode so original letters never ghost through
+        val effectiveAlpha = if (isInPlace) 1.0f else settings.overlayAlpha.coerceIn(0.82f, 1.0f)
         val alphaInt = (effectiveAlpha * 255).toInt()
         val bgColorWithAlpha = Color.argb(
             alphaInt,
@@ -369,9 +389,9 @@ class BubbleOverlayManager(
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = if (isInPlace) Gravity.TOP else Gravity.CENTER_VERTICAL
             this.background = background
-            setPadding(dp(6), dp(3), dp(8), dp(3))
+            setPadding(dp(7), dp(5), dp(9), dp(5))
             if (minHeightPx > 0) {
                 minimumHeight = minHeightPx
             }
@@ -407,9 +427,9 @@ class BubbleOverlayManager(
             if (isLoading) {
                 setTypeface(typeface, Typeface.ITALIC)
             }
-            maxLines = if (isInPlace) 8 else 3
-            ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1.06f)
+            // No arbitrary line truncation — show full translation for long business/LC messages
+            maxLines = Int.MAX_VALUE
+            setLineSpacing(0f, 1.12f)
         }
         container.addView(
             tv,
