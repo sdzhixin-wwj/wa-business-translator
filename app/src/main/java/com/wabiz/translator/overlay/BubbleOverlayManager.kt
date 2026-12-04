@@ -37,13 +37,15 @@ class BubbleOverlayManager(
     private var rootOverlay: FrameLayout? = null
     private var viewportContainer: FrameLayout? = null
     private var isAttached = false
+    private var lastRenderSignature: String? = null
 
     fun render(
         items: List<BubbleOverlayItem>,
         viewportTop: Int,
         viewportBottom: Int,
         screenWidth: Int,
-        settings: TranslatorSettings
+        settings: TranslatorSettings,
+        animateFadeIn: Boolean = false
     ) {
         if (!settings.enabled || items.isEmpty() || viewportBottom <= viewportTop) {
             hide()
@@ -54,7 +56,23 @@ class BubbleOverlayManager(
         val root = rootOverlay ?: return
         val viewport = viewportContainer ?: return
 
+        val sortedItems = items.sortedBy { it.bounds.top }
+        val signature = buildRenderSignature(sortedItems, viewportTop, viewportBottom, settings)
+        if (!animateFadeIn && root.visibility == View.VISIBLE && signature == lastRenderSignature) {
+            // Static jitter lock: skip redundant redraw when positions and texts haven't meaningfully changed
+            return
+        }
+        lastRenderSignature = signature
+
+        val wasHidden = root.visibility != View.VISIBLE
         root.visibility = View.VISIBLE
+        if (animateFadeIn || wasHidden) {
+            root.animate().cancel()
+            root.alpha = 0f
+            root.animate().alpha(1f).setDuration(90L).start()
+        } else {
+            root.alpha = 1f
+        }
 
         val rootLoc = IntArray(2)
         root.getLocationOnScreen(rootLoc)
@@ -77,7 +95,6 @@ class BubbleOverlayManager(
 
         val isInPlace = settings.overlayDisplayMode == OverlayDisplayMode.IN_PLACE_COVER
         val minHorizontalMargin = dp(8)
-        val sortedItems = items.sortedBy { it.bounds.top }
 
         var lastIncomingBottom = Int.MIN_VALUE
         var lastOutgoingBottom = Int.MIN_VALUE
@@ -185,9 +202,50 @@ class BubbleOverlayManager(
         }
     }
 
+    /**
+     * Immediately hides overlays while the chat RecyclerView is actively scrolling,
+     * eliminating floating/drifting stale bubbles.
+     */
+    fun hideForScroll() {
+        lastRenderSignature = null
+        rootOverlay?.let {
+            it.animate().cancel()
+            it.visibility = View.GONE
+        }
+    }
+
     fun hide() {
-        rootOverlay?.visibility = View.GONE
+        lastRenderSignature = null
+        rootOverlay?.let {
+            it.animate().cancel()
+            it.visibility = View.GONE
+        }
         viewportContainer?.removeAllViews()
+    }
+
+    private fun buildRenderSignature(
+        sortedItems: List<BubbleOverlayItem>,
+        viewportTop: Int,
+        viewportBottom: Int,
+        settings: TranslatorSettings
+    ): String {
+        val sb = StringBuilder(256)
+        sb.append(viewportTop / 3).append('|').append(viewportBottom / 3).append('|')
+        sb.append(settings.overlayDisplayMode.ordinal).append('|')
+        sb.append(settings.overlayTheme.ordinal).append('|')
+        sb.append(settings.overlayFontSizeSp).append('|')
+        sb.append(settings.overlayAlpha).append(';')
+        for (item in sortedItems) {
+            // Quantize bounds by 3px so sub-pixel jitter does not trigger unnecessary redraws
+            sb.append(item.bounds.left / 3).append(',')
+                .append(item.bounds.top / 3).append(',')
+                .append(item.bounds.right / 3).append(',')
+                .append(item.bounds.bottom / 3).append(',')
+                .append(item.isLoading).append(',')
+                .append(item.translatedText.hashCode()).append(',')
+                .append(item.errorText.hashCode()).append(';')
+        }
+        return sb.toString()
     }
 
     fun destroy() {

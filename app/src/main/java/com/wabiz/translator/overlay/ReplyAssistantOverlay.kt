@@ -39,7 +39,8 @@ class ReplyAssistantOverlay(
     private val onToggleEngine: () -> Unit,
     private val onToggleDisplayMode: () -> Unit,
     private val onOpenCallTranslator: () -> Unit,
-    private val onToggleEnabled: () -> Unit
+    private val onToggleEnabled: () -> Unit,
+    private val onMenuVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = context.resources.displayMetrics.density
@@ -61,6 +62,9 @@ class ReplyAssistantOverlay(
     private var lastInputBounds: Rect? = null
     private var currentTargetLangCode: String = "en"
     private var currentSettings: TranslatorSettings = TranslatorSettings()
+
+    val isQuickMenuOpen: Boolean
+        get() = quickMenuContainer?.visibility == View.VISIBLE
 
     fun showOrUpdate(
         inputBounds: Rect?,
@@ -361,6 +365,7 @@ class ReplyAssistantOverlay(
         }
         rebuildQuickMenu(menu)
         menu.visibility = View.VISIBLE
+        onMenuVisibilityChanged(true)
 
         // Shift window up so menu opens upward cleanly without covering the input bar
         val root = rootContainer ?: return
@@ -381,6 +386,7 @@ class ReplyAssistantOverlay(
         if (!userDraggedPosition && lastInputBounds != null) {
             dockAboveComposer(lastInputBounds!!)
         }
+        onMenuVisibilityChanged(false)
     }
 
     private fun rebuildQuickMenu(menu: LinearLayout) {
