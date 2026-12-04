@@ -670,7 +670,8 @@ class CallTranslatorOverlay(
                             speakLangCode = targetForeignLang
                         )
                         if (autoSpeakReplies) {
-                            ttsPlayer.speak(audioRes.translation, targetForeignLang)
+                            val errHint = ttsPlayer.speakOrGetError(audioRes.translation, targetForeignLang)
+                            if (errHint != null) updateStatus(errHint)
                         } else {
                             updateStatus("已生成外语提词（可照着念或点 🔊 朗读）")
                         }
@@ -727,7 +728,8 @@ class CallTranslatorOverlay(
                         speakLangCode = targetForeignLang
                     )
                     if (autoSpeakReplies) {
-                        ttsPlayer.speak(tr.translatedText, targetForeignLang)
+                        val errHint = ttsPlayer.speakOrGetError(tr.translatedText, targetForeignLang)
+                        if (errHint != null) updateStatus(errHint)
                     } else {
                         updateStatus("已生成外语提词（可照着念或点 🔊 朗读）")
                     }
@@ -805,9 +807,10 @@ class CallTranslatorOverlay(
                     setColor(Color.parseColor("#128C7E"))
                 }
                 setOnClickListener {
-                    val ok = ttsPlayer.speak(primaryText, speakLangCode)
-                    if (!ok) {
-                        Toast.makeText(context, "语音合成引擎初始化中，请稍后再试", Toast.LENGTH_SHORT).show()
+                    val errHint = ttsPlayer.speakOrGetError(primaryText, speakLangCode)
+                    if (errHint != null) {
+                        Toast.makeText(context, errHint, Toast.LENGTH_LONG).show()
+                        updateStatus(errHint)
                     }
                 }
             }
