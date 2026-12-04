@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -46,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -58,8 +60,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.wabiz.translator.BuildConfig
 import com.wabiz.translator.TranslatorApplication
 import com.wabiz.translator.data.SupportedLanguages
 import com.wabiz.translator.data.TranslatorSettings
@@ -83,7 +88,10 @@ import com.wabiz.translator.service.KeepAliveService
 import com.wabiz.translator.service.WhatsAppTranslatorService
 import com.wabiz.translator.ui.theme.WABizTranslatorTheme
 import com.wabiz.translator.ui.theme.WhatsAppDeepGreen
+import com.wabiz.translator.util.AppUpdater
 import com.wabiz.translator.util.PermissionUtils
+import com.wabiz.translator.util.ReleaseUpdateInfo
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,7 +130,7 @@ private fun MainScreen(app: TranslatorApplication) {
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "当前引擎：${settings.engineType.displayName}",
+                            text = "v${BuildConfig.VERSION_NAME} · ${settings.engineType.displayName}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
                         )
@@ -215,6 +223,26 @@ private fun DashboardTab(
     }
     var sampleResult by remember { mutableStateOf<String?>(null) }
     var isTestingSample by remember { mutableStateOf(false) }
+
+    // Online OTA update state
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+    var isDownloadingApk by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var downloadProgressLabel by remember { mutableStateOf("") }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+
+    // Silently check GitHub Releases once on app start
+    LaunchedEffect(Unit) {
+        val silentRes = AppUpdater.checkForUpdate()
+        silentRes.onSuccess { info ->
+            if (info.hasUpdate) {
+                updateInfo = info
+                updateStatusMessage = "发现新版本 v${info.versionName}，可点击下方按钮在线更新"
+            }
+        }
+    }
 
     // Refresh permissions & cache count whenever returning to the app
     DisposableEffect(lifecycleOwner) {
@@ -603,6 +631,205 @@ private fun DashboardTab(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // Online App Update card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (updateInfo?.hasUpdate == true) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                }
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp)
+                    ) {
+                        Text(
+                            text = "在线检查更新",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "当前版本：v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    OutlinedButton(
+                        enabled = !isCheckingUpdate && !isDownloadingApk,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        onClick = {
+                            scope.launch {
+                                isCheckingUpdate = true
+                                updateStatusMessage = "正在连接 GitHub 检查最新版本..."
+                                val res = AppUpdater.checkForUpdate()
+                                isCheckingUpdate = false
+                                res.fold(
+                                    onSuccess = { info ->
+                                        updateInfo = info
+                                        updateStatusMessage = if (info.hasUpdate) {
+                                            "发现新版本 v${info.versionName}（约 ${"%.1f".format(info.apkSizeBytes / 1024f / 1024f)} MB）"
+                                        } else {
+                                            "当前已是最新版本 (v${BuildConfig.VERSION_NAME})"
+                                        }
+                                    },
+                                    onFailure = { err ->
+                                        updateStatusMessage = err.message ?: "检查更新失败，请确认网络/代理可用"
+                                    }
+                                )
+                            }
+                        }
+                    ) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (isCheckingUpdate) "检查中" else "检查更新", maxLines = 1)
+                    }
+                }
+
+                updateStatusMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (updateInfo?.hasUpdate == true) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontWeight = if (updateInfo?.hasUpdate == true) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+
+                val available = updateInfo
+                if (available != null && available.hasUpdate) {
+                    if (available.releaseNotes.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = available.releaseNotes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (isDownloadingApk) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = downloadProgressLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else if (downloadedApkFile != null && downloadedApkFile!!.exists()) {
+                        Button(
+                            onClick = {
+                                if (!AppUpdater.canRequestPackageInstalls(context)) {
+                                    Toast.makeText(
+                                        context,
+                                        "请先开启「允许安装未知应用」，开启后返回再点一次即可安装",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    AppUpdater.openUnknownAppSourcesSettings(context)
+                                } else {
+                                    AppUpdater.launchApkInstaller(context, downloadedApkFile!!)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("立即安装已下载的 v${available.versionName}")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    isDownloadingApk = true
+                                    downloadProgress = 0f
+                                    downloadProgressLabel = "正在连接下载服务器..."
+                                    val dlRes = AppUpdater.downloadApk(
+                                        context = context,
+                                        downloadUrl = available.apkDownloadUrl,
+                                        onProgress = { done, total ->
+                                            scope.launch {
+                                                val denom = if (total > 0L) total else available.apkSizeBytes
+                                                if (denom > 0L) {
+                                                    val p = (done.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+                                                    downloadProgress = p
+                                                    downloadProgressLabel = "正在下载：${(p * 100).toInt()}% (${"%.1f".format(done / 1024f / 1024f)} / ${"%.1f".format(denom / 1024f / 1024f)} MB)"
+                                                } else {
+                                                    downloadProgressLabel = "已下载 ${"%.1f".format(done / 1024f / 1024f)} MB..."
+                                                }
+                                            }
+                                        }
+                                    )
+                                    isDownloadingApk = false
+                                    dlRes.fold(
+                                        onSuccess = { apkFile ->
+                                            downloadedApkFile = apkFile
+                                            updateStatusMessage = "下载完成！正在拉起安装界面..."
+                                            if (!AppUpdater.canRequestPackageInstalls(context)) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "请开启「允许安装未知应用」后返回点击安装",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                                AppUpdater.openUnknownAppSourcesSettings(context)
+                                            } else {
+                                                AppUpdater.launchApkInstaller(context, apkFile)
+                                            }
+                                        },
+                                        onFailure = { err ->
+                                            updateStatusMessage = "下载失败：${err.message}"
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("下载并更新至 v${available.versionName}")
+                        }
+                    }
+                }
             }
         }
 
