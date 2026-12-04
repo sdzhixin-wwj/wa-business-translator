@@ -306,8 +306,8 @@ class WhatsAppNodeParser {
         // Determine incoming (left-aligned) vs outgoing (right-aligned)
         val distToLeft = rect.left
         val distToRight = (screenWidth - rect.right).coerceAtLeast(0)
-        // Incoming bubbles sit close to the left edge; outgoing bubbles sit close to the right edge
-        val isIncoming = distToLeft <= distToRight + (14 * density)
+        // Incoming bubbles sit closer to the left edge; outgoing green bubbles sit closer to the right edge
+        val isIncoming = distToLeft <= distToRight + (4 * density)
 
         val stableId = "${text.hashCode()}_${if (isIncoming) "IN" else "OUT"}_${rect.top / 40}"
         return ChatMessageNode(

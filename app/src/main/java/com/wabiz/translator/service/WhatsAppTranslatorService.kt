@@ -36,12 +36,15 @@ class WhatsAppTranslatorService : AccessibilityService() {
     private lateinit var callOverlay: CallTranslatorOverlay
 
     private var scanDebounceJob: Job? = null
+    private var scrollSettleJob: Job? = null
     private var settingsObserverJob: Job? = null
 
     private var lastParsedScreen: ParsedChatScreen? = null
     private var lastActiveWhatsAppPackage: String = WHATSAPP_BUSINESS_PACKAGE
     private var lastContactName: String? = null
     private var peekingOriginal: Boolean = false
+    private var isScrolling: Boolean = false
+    private var floatingWindowBlockingBubbles: Boolean = false
     private var callDismissedForCurrentCall: Boolean = false
     private var wasInCallScreen: Boolean = false
 
@@ -73,7 +76,8 @@ class WhatsAppTranslatorService : AccessibilityService() {
                 if (wasInCallScreen) {
                     callDismissedForCurrentCall = true
                 }
-            }
+            },
+            onExpandedVisibilityChanged = { updateFloatingBlockingState() }
         )
         replyOverlay = ReplyAssistantOverlay(
             context = this,
@@ -124,7 +128,8 @@ class WhatsAppTranslatorService : AccessibilityService() {
                     scheduleScreenScan(delayMs = 50L)
                 }
                 refreshCurrentScreenOverlay()
-            }
+            },
+            onMenuVisibilityChanged = { updateFloatingBlockingState() }
         )
 
         settingsObserverJob = serviceScope.launch {
@@ -155,10 +160,27 @@ class WhatsAppTranslatorService : AccessibilityService() {
 
         lastActiveWhatsAppPackage = activePackage
 
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            // Immediately hide stale translation badges while user is actively scrolling
+            // so bubbles never wobble or float across wrong messages.
+            isScrolling = true
+            scanDebounceJob?.cancel()
+            bubbleOverlayManager.hideForScroll()
+            scrollSettleJob?.cancel()
+            scrollSettleJob = serviceScope.launch {
+                delay(160L)
+                isScrolling = false
+                scanActiveWhatsAppScreen(animateFadeIn = true)
+            }
+            return
+        }
+
+        // Ignore intermediate content churn while finger is actively scrolling
+        if (isScrolling) return
+
         val delayMs = when (event.eventType) {
-            AccessibilityEvent.TYPE_VIEW_SCROLLED -> 65L
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 100L
-            else -> 140L
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 90L
+            else -> 120L
         }
         scheduleScreenScan(delayMs)
     }
@@ -179,6 +201,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
         _isRunning.value = false
         KeepAliveService.stop(this)
         scanDebounceJob?.cancel()
+        scrollSettleJob?.cancel()
         settingsObserverJob?.cancel()
         if (::bubbleOverlayManager.isInitialized) bubbleOverlayManager.destroy()
         if (::replyOverlay.isInitialized) replyOverlay.destroy()
@@ -187,15 +210,15 @@ class WhatsAppTranslatorService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun scheduleScreenScan(delayMs: Long) {
+    private fun scheduleScreenScan(delayMs: Long, animateFadeIn: Boolean = false) {
         scanDebounceJob?.cancel()
         scanDebounceJob = serviceScope.launch {
             delay(delayMs)
-            scanActiveWhatsAppScreen()
+            scanActiveWhatsAppScreen(animateFadeIn = animateFadeIn)
         }
     }
 
-    private fun scanActiveWhatsAppScreen() {
+    private fun scanActiveWhatsAppScreen(animateFadeIn: Boolean = false) {
         val root = rootInActiveWindow ?: run {
             hideAllOverlays()
             return
@@ -259,7 +282,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
             peekingOriginal = peekingOriginal
         )
 
-        if (!settings.enabled || peekingOriginal) {
+        if (!settings.enabled || peekingOriginal || floatingWindowBlockingBubbles || isScrolling) {
             bubbleOverlayManager.hide()
             return
         }
@@ -289,7 +312,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
             }
         }
 
-        renderBubbleOverlays(parsed)
+        renderBubbleOverlays(parsed, animateFadeIn = animateFadeIn)
     }
 
     private fun translateBubbleAsync(
@@ -338,12 +361,12 @@ class WhatsAppTranslatorService : AccessibilityService() {
             canRevert = lastOriginalOutgoingText != null && parsed.inputText.isNotEmpty(),
             peekingOriginal = peekingOriginal
         )
-        renderBubbleOverlays(parsed)
+        renderBubbleOverlays(parsed, animateFadeIn = false)
     }
 
-    private fun renderBubbleOverlays(parsed: ParsedChatScreen) {
+    private fun renderBubbleOverlays(parsed: ParsedChatScreen, animateFadeIn: Boolean = false) {
         val settings = app.settingsRepository.current
-        if (!settings.enabled || peekingOriginal) {
+        if (!settings.enabled || peekingOriginal || floatingWindowBlockingBubbles || isScrolling) {
             bubbleOverlayManager.hide()
             return
         }
@@ -373,8 +396,25 @@ class WhatsAppTranslatorService : AccessibilityService() {
             viewportTop = parsed.chatViewportTop,
             viewportBottom = parsed.chatViewportBottom,
             screenWidth = dm.widthPixels,
-            settings = settings
+            settings = settings,
+            animateFadeIn = animateFadeIn
         )
+    }
+
+    private fun updateFloatingBlockingState() {
+        val menuOpen = ::replyOverlay.isInitialized && replyOverlay.isQuickMenuOpen
+        val callOpen = ::callOverlay.isInitialized && callOverlay.isExpandedShowing
+        val nowBlocked = menuOpen || callOpen
+        if (floatingWindowBlockingBubbles == nowBlocked) return
+        floatingWindowBlockingBubbles = nowBlocked
+        if (nowBlocked) {
+            bubbleOverlayManager.hide()
+        } else if (lastParsedScreen?.isInChatScreen == true) {
+            val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+            if (isTargetWhatsAppPackage(activePkg)) {
+                scheduleScreenScan(delayMs = 30L, animateFadeIn = true)
+            }
+        }
     }
 
     private fun handleTogglePeekOriginal() {
