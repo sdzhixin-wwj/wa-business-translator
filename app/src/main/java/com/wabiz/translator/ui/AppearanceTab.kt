@@ -78,8 +78,8 @@ fun AppearanceTab(
                 val waBubbleBg = if (isDarkPreview) Color(0xFF202C33) else Color.White
                 val waBubbleText = if (isDarkPreview) Color(0xFFE9EDEF) else Color(0xFF111B21)
 
-                val badgeBg = (if (isDarkPreview) Color(0xFF1C2B33) else if (isInPlace) Color(0xFFF7FCF8) else Color(0xFFEDF9F0))
-                    .copy(alpha = if (isInPlace) settings.overlayAlpha.coerceAtLeast(0.95f) else settings.overlayAlpha)
+                val badgeBg = (if (isDarkPreview) Color(0xFF1C2B33) else if (isInPlace) Color(0xFFF4FBF6) else Color(0xFFEDF9F0))
+                    .copy(alpha = settings.overlayAlpha.coerceIn(0.55f, 1.0f))
                 val badgeBorder = if (isDarkPreview) Color(0xFF2E5348) else Color(0xFFBCE6CA)
                 val badgeAccent = if (isDarkPreview) Color(0xFF25D366) else Color(0xFF128C7E)
                 val badgeText = if (isDarkPreview) Color(0xFFF1F7F4) else Color(0xFF111B21)
@@ -210,7 +210,7 @@ fun AppearanceTab(
                         onValueChange = { alpha ->
                             app.settingsRepository.update { it.copy(overlayAlpha = alpha) }
                         },
-                        valueRange = 0.65f..1.0f
+                        valueRange = 0.55f..1.0f
                     )
                 }
             }
