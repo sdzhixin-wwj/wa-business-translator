@@ -155,11 +155,7 @@ class ReplyAssistantOverlay(
     private fun ensureAttached() {
         if (isAttached && rootContainer != null) return
 
-        val overlayType = if (Settings.canDrawOverlays(context)) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-        }
+        val overlayType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
 
         val outerColumn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL

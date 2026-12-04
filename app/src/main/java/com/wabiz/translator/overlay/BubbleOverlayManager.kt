@@ -131,12 +131,11 @@ class BubbleOverlayManager(
                 isLoading = item.isLoading,
                 isError = !item.errorText.isNullOrBlank() && item.translatedText.isNullOrBlank(),
                 isInPlace = isInPlace,
-                minHeightPx = if (isInPlace) visibleBubbleHeight + dp(4) else 0,
                 settings = settings
             )
 
             val maxBadgeWidth = if (isInPlace) {
-                maxOf(item.bounds.width() + dp(12), (screenWidth * 0.78f).toInt())
+                maxOf(item.bounds.width() + dp(10), (screenWidth * 0.78f).toInt())
                     .coerceAtMost(screenWidth - minHorizontalMargin * 2)
             } else {
                 (screenWidth * 0.84f).toInt()
@@ -148,12 +147,7 @@ class BubbleOverlayManager(
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             )
 
-            val targetWidth = if (isInPlace) {
-                maxOf(badgeView.measuredWidth, item.bounds.width() + dp(8))
-                    .coerceAtMost(maxBadgeWidth)
-            } else {
-                badgeView.measuredWidth.coerceAtMost(maxBadgeWidth)
-            }
+            val targetWidth = badgeView.measuredWidth.coerceAtMost(maxBadgeWidth)
 
             badgeView.measure(
                 View.MeasureSpec.makeMeasureSpec(targetWidth, View.MeasureSpec.EXACTLY),
@@ -343,7 +337,6 @@ class BubbleOverlayManager(
         isLoading: Boolean,
         isError: Boolean,
         isInPlace: Boolean,
-        minHeightPx: Int,
         settings: TranslatorSettings
     ): View {
         val isDark = settings.overlayTheme == OverlayTheme.DARK_GLASS
@@ -370,8 +363,8 @@ class BubbleOverlayManager(
             else -> Color.parseColor("#111B21")
         }
 
-        // Solid opaque background in cover mode so original letters never ghost through
-        val effectiveAlpha = if (isInPlace) 1.0f else settings.overlayAlpha.coerceIn(0.82f, 1.0f)
+        // Respect user opacity slider cleanly in both modes so cards look refined and never overly heavy
+        val effectiveAlpha = settings.overlayAlpha.coerceIn(0.55f, 1.0f)
         val alphaInt = (effectiveAlpha * 255).toInt()
         val bgColorWithAlpha = Color.argb(
             alphaInt,
@@ -382,7 +375,7 @@ class BubbleOverlayManager(
 
         val background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(8).toFloat()
+            cornerRadius = dp(10).toFloat()
             setColor(bgColorWithAlpha)
             setStroke(dp(1), strokeColor)
         }
@@ -391,10 +384,7 @@ class BubbleOverlayManager(
             orientation = LinearLayout.HORIZONTAL
             gravity = if (isInPlace) Gravity.TOP else Gravity.CENTER_VERTICAL
             this.background = background
-            setPadding(dp(7), dp(5), dp(9), dp(5))
-            if (minHeightPx > 0) {
-                minimumHeight = minHeightPx
-            }
+            setPadding(dp(8), dp(6), dp(10), dp(6))
             elevation = dp(1).toFloat()
         }
 
@@ -433,7 +423,10 @@ class BubbleOverlayManager(
         }
         container.addView(
             tv,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         )
 
         return container
