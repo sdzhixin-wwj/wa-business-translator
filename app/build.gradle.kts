@@ -12,11 +12,23 @@ android {
         applicationId = "com.wabiz.translator"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.2.2"
+        versionCode = 6
+        versionName = "1.2.3"
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    val fixedDebugKeystore = file("debug.keystore")
+    if (fixedDebugKeystore.exists()) {
+        signingConfigs {
+            getByName("debug") {
+                storeFile = fixedDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
 
