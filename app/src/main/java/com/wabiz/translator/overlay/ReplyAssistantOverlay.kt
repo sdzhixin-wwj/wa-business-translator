@@ -59,6 +59,7 @@ class ReplyAssistantOverlay(
     private var isPeekingOriginal = false
     private var hasRevertBackup = false
     private var userDraggedPosition = false
+    private var preMenuY: Int? = null
     private var lastInputBounds: Rect? = null
     private var currentTargetLangCode: String = "en"
     private var currentSettings: TranslatorSettings = TranslatorSettings()
@@ -168,6 +169,7 @@ class ReplyAssistantOverlay(
         val menuPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            isClickable = true
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(12).toFloat()
@@ -189,6 +191,7 @@ class ReplyAssistantOverlay(
         val pillBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
@@ -269,6 +272,18 @@ class ReplyAssistantOverlay(
             gravity = Gravity.TOP or Gravity.END
             x = dp(8)
             y = (screenHeight * 0.82f).toInt()
+        }
+
+        // Tap anywhere outside the popup menu (or empty area beside the pill) to dismiss it
+        outerColumn.setOnTouchListener { _, event ->
+            if (isQuickMenuOpen &&
+                (event.action == MotionEvent.ACTION_OUTSIDE || event.action == MotionEvent.ACTION_DOWN)
+            ) {
+                closeQuickMenu()
+                true
+            } else {
+                false
+            }
         }
 
         // Smooth dragging on the main button
@@ -370,12 +385,14 @@ class ReplyAssistantOverlay(
         // Shift window up so menu opens upward cleanly without covering the input bar
         val root = rootContainer ?: return
         val params = windowParams ?: return
+        preMenuY = params.y
         menu.measure(
             View.MeasureSpec.makeMeasureSpec(dp(208), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
         val menuH = menu.measuredHeight + dp(6)
         params.y = (params.y - menuH).coerceAtLeast(dp(64))
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         runCatching { windowManager.updateViewLayout(root, params) }
     }
 
@@ -383,8 +400,20 @@ class ReplyAssistantOverlay(
         val menu = quickMenuContainer ?: return
         if (menu.visibility != View.VISIBLE) return
         menu.visibility = View.GONE
-        if (!userDraggedPosition && lastInputBounds != null) {
-            dockAboveComposer(lastInputBounds!!)
+
+        val root = rootContainer
+        val params = windowParams
+        if (root != null && params != null) {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
+            val savedY = preMenuY
+            preMenuY = null
+            if (!userDraggedPosition && lastInputBounds != null) {
+                runCatching { windowManager.updateViewLayout(root, params) }
+                dockAboveComposer(lastInputBounds!!)
+            } else {
+                if (savedY != null) params.y = savedY
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
         }
         onMenuVisibilityChanged(false)
     }
