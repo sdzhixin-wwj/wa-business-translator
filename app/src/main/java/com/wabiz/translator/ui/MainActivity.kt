@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,6 +79,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.wabiz.translator.TranslatorApplication
 import com.wabiz.translator.data.SupportedLanguages
 import com.wabiz.translator.data.TranslatorSettings
+import com.wabiz.translator.service.KeepAliveService
 import com.wabiz.translator.service.WhatsAppTranslatorService
 import com.wabiz.translator.ui.theme.WABizTranslatorTheme
 import com.wabiz.translator.ui.theme.WhatsAppDeepGreen
@@ -222,6 +224,9 @@ private fun DashboardTab(
                 overlayGranted = PermissionUtils.canDrawOverlays(context)
                 batteryIgnored = PermissionUtils.isIgnoringBatteryOptimizations(context)
                 micGranted = PermissionUtils.hasRecordAudioPermission(context)
+                if (WhatsAppTranslatorService.isRunning.value) {
+                    KeepAliveService.start(context)
+                }
                 scope.launch {
                     cacheCount = withContext(Dispatchers.IO) { app.translationCache.count() }
                 }
@@ -231,7 +236,8 @@ private fun DashboardTab(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val isReady = (accessibilityGranted || serviceRunning) && overlayGranted
+    val isAccessibilityZombie = accessibilityGranted && !serviceRunning
+    val isReady = serviceRunning && overlayGranted
 
     Column(
         modifier = Modifier
@@ -272,6 +278,7 @@ private fun DashboardTab(
                                 .background(
                                     when {
                                         isReady && settings.enabled -> Color(0xFF25D366)
+                                        isAccessibilityZombie -> Color(0xFFFF9800)
                                         isReady -> Color(0xFFFFB300)
                                         else -> Color(0xFFE53935)
                                     }
@@ -281,7 +288,8 @@ private fun DashboardTab(
                         Column {
                             Text(
                                 text = when {
-                                    isReady && settings.enabled -> "实时翻译已就绪"
+                                    isReady && settings.enabled -> "实时翻译运行中"
+                                    isAccessibilityZombie -> "无障碍进程被系统断开"
                                     isReady -> "实时翻译已暂停"
                                     else -> "请先完成下方权限开启"
                                 },
@@ -289,9 +297,12 @@ private fun DashboardTab(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "打开 WhatsApp Business 聊天即自动生效",
+                                text = when {
+                                    isAccessibilityZombie -> "系统开关虽亮但后台已休眠，请点下方「去重开」关闭再打开一次"
+                                    else -> "打开 WhatsApp Business 聊天或通话即自动生效"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (isAccessibilityZombie) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -373,9 +384,14 @@ private fun DashboardTab(
                 PermissionRow(
                     icon = Icons.Rounded.Translate,
                     title = "1. 无障碍服务权限（核心）",
-                    description = "检测 WhatsApp Business 聊天气泡与输入框文本",
-                    granted = accessibilityGranted || serviceRunning,
-                    actionLabel = "去开启",
+                    description = if (isAccessibilityZombie) {
+                        "⚠ 系统开关已开但服务被清理，请关闭再重新开启一次（新版已加入后台防杀守护）"
+                    } else {
+                        "检测 WhatsApp Business 聊天气泡与输入框文本"
+                    },
+                    granted = serviceRunning,
+                    grantedLabel = "运行中",
+                    actionLabel = if (isAccessibilityZombie) "去重开" else "去开启",
                     onClick = { PermissionUtils.openAccessibilitySettings(context) }
                 )
 
@@ -465,9 +481,10 @@ private fun DashboardTab(
                             }
                         },
                         enabled = !isTestingSample && sampleInput.isNotBlank(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("收消息→译中文")
+                        Text("收消息→译中文", maxLines = 1)
                     }
 
                     FilledTonalButton(
@@ -493,9 +510,10 @@ private fun DashboardTab(
                             }
                         },
                         enabled = !isTestingSample && sampleInput.isNotBlank(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("发消息→译外语")
+                        Text("发消息→译外语", maxLines = 1)
                     }
                 }
 
@@ -539,7 +557,11 @@ private fun DashboardTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp)
+                    ) {
                         Text(
                             text = "本地译文缓存",
                             style = MaterialTheme.typography.titleSmall,
@@ -552,6 +574,7 @@ private fun DashboardTab(
                         )
                     }
                     OutlinedButton(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         onClick = {
                             scope.launch {
                                 withContext(Dispatchers.IO) { app.translationCache.clear() }
@@ -566,7 +589,7 @@ private fun DashboardTab(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("清空")
+                        Text("清空", maxLines = 1)
                     }
                 }
 
@@ -574,8 +597,9 @@ private fun DashboardTab(
 
                 Text(
                     text = "使用小贴士：\n" +
-                        "• 收消息：进入任意 WhatsApp Business 聊天界面，外语气泡下方会自动贴合显示中文译文。\n" +
-                        "• 发消息：直接在输入框打中文，点击输入框上方的绿色「译→EN」悬浮条，即可自动翻译并回填外语（支持一键「撤回」中文，也可拖动位置或点「切换」随时换语言/切引擎）。",
+                        "• 收消息：进入聊天界面自动原位翻译外语气泡，不遮挡相邻消息；点右下角浮条「原文」可随时切换看原文。\n" +
+                        "• 发消息：在输入框打中文后点「译→EN」一键翻外语回填（支持「撤回」中文，点「⚙」可切引擎/语言/打开通话翻译）。\n" +
+                        "• 防断连：已内置静默前台保活守护，建议同时在多任务列表锁定本应用并忽略电池优化。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -593,6 +617,7 @@ private fun PermissionRow(
     description: String,
     granted: Boolean,
     actionLabel: String,
+    grantedLabel: String = "已开启",
     onClick: () -> Unit
 ) {
     Row(
@@ -627,20 +652,23 @@ private fun PermissionRow(
         Spacer(modifier = Modifier.width(8.dp))
         if (granted) {
             Text(
-                text = "已开启",
+                text = grantedLabel,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold
             )
         } else {
-            FilledTonalButton(onClick = onClick) {
+            FilledTonalButton(
+                onClick = onClick,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.WarningAmber,
                     contentDescription = null,
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Text(actionLabel)
+                Text(actionLabel, maxLines = 1)
             }
         }
     }
