@@ -3,12 +3,16 @@ package com.wabiz.translator
 import android.app.Application
 import com.wabiz.translator.data.SettingsRepository
 import com.wabiz.translator.data.TranslationCache
+import com.wabiz.translator.license.LicenseManager
 import com.wabiz.translator.translation.LanguageDetector
 import com.wabiz.translator.translation.LlmTranslationEngine
 import com.wabiz.translator.translation.MlKitTranslationEngine
 import com.wabiz.translator.translation.TranslationManager
 
 class TranslatorApplication : Application() {
+
+    lateinit var licenseManager: LicenseManager
+        private set
 
     lateinit var settingsRepository: SettingsRepository
         private set
@@ -30,6 +34,7 @@ class TranslatorApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        licenseManager = LicenseManager(this)
         settingsRepository = SettingsRepository(this)
         translationCache = TranslationCache(this)
         languageDetector = LanguageDetector()
