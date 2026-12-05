@@ -38,6 +38,8 @@ class WhatsAppTranslatorService : AccessibilityService() {
     private var scanDebounceJob: Job? = null
     private var scrollSettleJob: Job? = null
     private var settingsObserverJob: Job? = null
+    private var licenseObserverJob: Job? = null
+    private var licenseHeartbeatJob: Job? = null
 
     private var lastParsedScreen: ParsedChatScreen? = null
     private var lastActiveWhatsAppPackage: String = WHATSAPP_BUSINESS_PACKAGE
@@ -137,6 +139,33 @@ class WhatsAppTranslatorService : AccessibilityService() {
                 refreshCurrentScreenOverlay()
             }
         }
+
+        // Enforce real-time license state: immediately hide all overlays & stop call audio if revoked/kicked
+        licenseObserverJob = serviceScope.launch {
+            app.licenseManager.state.collect { state ->
+                if (!state.isUsable) {
+                    hideAllOverlays()
+                    if (::callOverlay.isInitialized && callOverlay.isShowing) {
+                        callOverlay.hideAndStop()
+                    }
+                    if (state.statusMessage.isNotBlank() &&
+                        state.status != com.wabiz.translator.license.LicenseStatus.UNACTIVATED
+                    ) {
+                        replyOverlay.showToast(state.statusMessage)
+                    }
+                }
+            }
+        }
+
+        // Periodic single-device heartbeat while service is alive
+        licenseHeartbeatJob = serviceScope.launch {
+            while (true) {
+                if (app.licenseManager.current.isUsable) {
+                    app.licenseManager.verifyHeartbeat(force = false)
+                }
+                delay(90_000L)
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -203,6 +232,8 @@ class WhatsAppTranslatorService : AccessibilityService() {
         scanDebounceJob?.cancel()
         scrollSettleJob?.cancel()
         settingsObserverJob?.cancel()
+        licenseObserverJob?.cancel()
+        licenseHeartbeatJob?.cancel()
         if (::bubbleOverlayManager.isInitialized) bubbleOverlayManager.destroy()
         if (::replyOverlay.isInitialized) replyOverlay.destroy()
         if (::callOverlay.isInitialized) callOverlay.destroy()
@@ -219,6 +250,16 @@ class WhatsAppTranslatorService : AccessibilityService() {
     }
 
     private fun scanActiveWhatsAppScreen(animateFadeIn: Boolean = false) {
+        if (!app.licenseManager.isUsableNow) {
+            hideAllOverlays()
+            if (::callOverlay.isInitialized && callOverlay.isShowing) {
+                callOverlay.hideAndStop()
+            }
+            return
+        }
+        // Trigger rate-limited online check when actively using WhatsApp so kicked devices stop promptly
+        serviceScope.launch { app.licenseManager.verifyHeartbeat(force = false) }
+
         val root = rootInActiveWindow ?: run {
             hideAllOverlays()
             return
@@ -435,6 +476,11 @@ class WhatsAppTranslatorService : AccessibilityService() {
     }
 
     private fun handleOutgoingTranslationClick() {
+        if (!app.licenseManager.isUsableNow) {
+            hideAllOverlays()
+            replyOverlay.showToast("授权未激活或已下线，请打开 App 重新激活")
+            return
+        }
         val root = rootInActiveWindow ?: run {
             replyOverlay.showToast("未检测到 WhatsApp 聊天窗口")
             return
@@ -530,6 +576,10 @@ class WhatsAppTranslatorService : AccessibilityService() {
     }
 
     private fun openCallTranslatorInternal(contactName: String?) {
+        if (!app.licenseManager.isUsableNow) {
+            replyOverlay.showToast("授权未激活或已下线，无法使用通话翻译")
+            return
+        }
         if (::callOverlay.isInitialized) {
             callOverlay.show(contactName)
         }
