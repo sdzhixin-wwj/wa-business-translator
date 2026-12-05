@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Launch
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dashboard
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -84,6 +86,7 @@ import com.wabiz.translator.BuildConfig
 import com.wabiz.translator.TranslatorApplication
 import com.wabiz.translator.data.SupportedLanguages
 import com.wabiz.translator.data.TranslatorSettings
+import com.wabiz.translator.license.LicenseState
 import com.wabiz.translator.service.KeepAliveService
 import com.wabiz.translator.service.WhatsAppTranslatorService
 import com.wabiz.translator.ui.theme.WABizTranslatorTheme
@@ -92,6 +95,9 @@ import com.wabiz.translator.util.AppUpdater
 import com.wabiz.translator.util.PermissionUtils
 import com.wabiz.translator.util.ReleaseUpdateInfo
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -114,8 +120,21 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainScreen(app: TranslatorApplication) {
+    val licenseState by app.licenseManager.state.collectAsState()
     val settings by app.settingsRepository.settings.collectAsState()
     val serviceRunning by WhatsAppTranslatorService.isRunning.collectAsState()
+
+    // Immediately verify active license on app launch so kicked/expired devices lock promptly
+    LaunchedEffect(licenseState.sessionToken) {
+        if (licenseState.isUsable) {
+            app.licenseManager.verifyHeartbeat(force = true)
+        }
+    }
+
+    if (!licenseState.isUsable) {
+        LicenseActivationScreen(app = app, licenseState = licenseState)
+        return
+    }
 
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -174,6 +193,7 @@ private fun MainScreen(app: TranslatorApplication) {
                 0 -> DashboardTab(
                     app = app,
                     settings = settings,
+                    licenseState = licenseState,
                     serviceRunning = serviceRunning
                 )
                 1 -> EngineSettingsTab(app = app, settings = settings)
@@ -187,6 +207,7 @@ private fun MainScreen(app: TranslatorApplication) {
 private fun DashboardTab(
     app: TranslatorApplication,
     settings: TranslatorSettings,
+    licenseState: LicenseState,
     serviceRunning: Boolean
 ) {
     val context = LocalContext.current
@@ -256,6 +277,7 @@ private fun DashboardTab(
                     KeepAliveService.start(context)
                 }
                 scope.launch {
+                    app.licenseManager.verifyHeartbeat(force = false)
                     cacheCount = withContext(Dispatchers.IO) { app.translationCache.count() }
                 }
             }
@@ -631,6 +653,79 @@ private fun DashboardTab(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // License status card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "已激活 · 单设备在线保护中",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "密钥：${licenseState.maskedKey()}" +
+                                    if (licenseState.note.isNotBlank()) "（${licenseState.note}）" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val expiryText = licenseState.expiresAt?.let { ts ->
+                                val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                                "到期时间：${fmt.format(Date(ts))}"
+                            } ?: "有效期：永久有效"
+                            Text(
+                                text = expiryText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        onClick = {
+                            scope.launch {
+                                app.licenseManager.logout()
+                                Toast.makeText(context, "已退出本机授权", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("退出", maxLines = 1)
+                    }
+                }
             }
         }
 
