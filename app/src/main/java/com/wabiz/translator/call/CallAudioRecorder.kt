@@ -31,11 +31,13 @@ class CallAudioRecorder(
     private var isListening = false
 
     private var recordJob: Job? = null
+    @Volatile
     private var audioRecord: AudioRecord? = null
 
     // Manual recording buffer (used when user clicks "说中文")
     private val manualLock = Any()
     private var manualStream: ByteArrayOutputStream? = null
+    @Volatile
     private var manualModeActive = false
 
     @SuppressLint("MissingPermission")
@@ -52,7 +54,10 @@ class CallAudioRecorder(
         }
         audioRecord = recorder
         isListening = true
-        manualModeActive = initialManualMode
+        synchronized(manualLock) {
+            manualModeActive = initialManualMode
+            manualStream = if (initialManualMode) ByteArrayOutputStream() else null
+        }
 
         recordJob = scope.launch(Dispatchers.IO) {
             try {
@@ -70,7 +75,13 @@ class CallAudioRecorder(
 
                 while (isActive && isListening) {
                     val read = recorder.read(shortBuf, 0, frameSamples)
-                    if (read <= 0) continue
+                    if (!isActive || audioRecord !== recorder) break
+                    if (read < 0) error("麦克风读取失败 ($read)")
+                    if (read == 0) {
+                        if (++zeroReadStreak >= 40) error("麦克风持续无数据，请重新监听")
+                        kotlinx.coroutines.delay(100L)
+                        continue
+                    }
 
                     if (isMutedForTts) {
                         // Discard audio while our own TTS is speaking to prevent feedback loop
@@ -87,8 +98,8 @@ class CallAudioRecorder(
                     val rms = computeRms(shortBuf, read)
                     if (rms < 1.0) {
                         zeroReadStreak++
-                        if (zeroReadStreak == 40) {
-                            onError("未检测到麦克风声音，请确认通话已打开「免提」")
+                        if (zeroReadStreak >= 40) {
+                            error("未检测到麦克风声音，请确认通话已打开「免提」后重新监听")
                         }
                     } else {
                         zeroReadStreak = 0
@@ -102,6 +113,9 @@ class CallAudioRecorder(
                     // If user switched into manual "Speak Chinese" recording, route directly to manual buffer
                     if (manualModeActive) {
                         synchronized(manualLock) {
+                            if ((manualStream?.size() ?: 0) >= SAMPLE_RATE * 2 * 90) {
+                                error("单次录音超过90秒，请分段录制")
+                            }
                             manualStream?.write(frameBytes)
                         }
                         if (inSpeech) {
@@ -161,9 +175,17 @@ class CallAudioRecorder(
                     }
                 }
             } catch (e: Exception) {
-                onError("录音异常：${e.message ?: "请检查麦克风权限"}")
+                if (isActive && audioRecord === recorder) {
+                    onError("录音异常：${e.message ?: "请检查麦克风权限"}")
+                }
             } finally {
-                releaseRecorder(recorder)
+                synchronized(this@CallAudioRecorder) {
+                    if (audioRecord === recorder) {
+                        audioRecord = null
+                        isListening = false
+                        releaseRecorder(recorder)
+                    }
+                }
             }
         }
     }
@@ -177,10 +199,6 @@ class CallAudioRecorder(
         onLevelUpdate: (Float) -> Unit,
         onError: (String) -> Unit
     ) {
-        synchronized(manualLock) {
-            manualStream = ByteArrayOutputStream()
-            manualModeActive = true
-        }
         if (!isListening) {
             startVadListening(
                 onLevelUpdate = onLevelUpdate,
@@ -188,6 +206,11 @@ class CallAudioRecorder(
                 onError = onError,
                 initialManualMode = true
             )
+        } else {
+            synchronized(manualLock) {
+                manualStream = ByteArrayOutputStream()
+                manualModeActive = true
+            }
         }
     }
 
@@ -210,9 +233,13 @@ class CallAudioRecorder(
         return wrapPcmAsWav(pcmBytes)
     }
 
+    @Synchronized
     fun stop() {
         isListening = false
-        manualModeActive = false
+        synchronized(manualLock) {
+            manualModeActive = false
+            manualStream = null
+        }
         recordJob?.cancel()
         recordJob = null
         audioRecord?.let { releaseRecorder(it) }

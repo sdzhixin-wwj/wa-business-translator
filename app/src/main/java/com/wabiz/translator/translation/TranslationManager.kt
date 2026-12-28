@@ -98,8 +98,9 @@ class TranslationManager(
         settings: TranslatorSettings,
         isOutgoing: Boolean
     ): Result<TranslationResult> {
+        val generation = cache.generation.value
         val cacheKey = cache.buildKey(
-            sourceText = text,
+            sourceText = if (settings.engineType == EngineType.LLM_API) "${settings.llmBaseUrl}|${settings.llmModel}|$text" else text,
             targetLang = targetLang,
             engineType = settings.engineType,
             tone = if (isOutgoing && settings.engineType == EngineType.LLM_API) settings.replyTone else null,
@@ -118,13 +119,14 @@ class TranslationManager(
         }
 
         // Deduplicate concurrent identical requests while user scrolls
-        val existing = inFlight[cacheKey]
+        val flightKey = "$generation:$cacheKey"
+        val existing = inFlight[flightKey]
         if (existing != null) {
             return existing.await()
         }
 
         val deferred = CompletableDeferred<Result<TranslationResult>>()
-        val raceWinner = inFlight.putIfAbsent(cacheKey, deferred)
+        val raceWinner = inFlight.putIfAbsent(flightKey, deferred)
         if (raceWinner != null) {
             return raceWinner.await()
         }
@@ -139,20 +141,20 @@ class TranslationManager(
                     isOutgoing = isOutgoing
                 )
                 result.onSuccess { res ->
-                    cache.put(
+                    if (res.engineUsed == settings.engineType) cache.put(
                         cacheKey,
                         TranslationCache.CachedEntry(
                             translatedText = res.translatedText,
                             detectedSourceLang = res.detectedSourceLang,
                             engineUsed = res.engineUsed
-                        )
+                        ), generation
                     )
                 }
                 deferred.complete(result)
             } catch (t: Throwable) {
                 deferred.complete(Result.failure(t))
             } finally {
-                inFlight.remove(cacheKey, deferred)
+                inFlight.remove(flightKey, deferred)
             }
         }
 

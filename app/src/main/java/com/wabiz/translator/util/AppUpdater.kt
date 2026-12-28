@@ -22,6 +22,7 @@ data class ReleaseUpdateInfo(
     val releaseNotes: String,
     val apkDownloadUrl: String,
     val apkSizeBytes: Long,
+    val digest: String,
     val hasUpdate: Boolean
 )
 
@@ -67,12 +68,14 @@ object AppUpdater {
 
                 var apkUrl = ""
                 var apkSize = 0L
+                var digest = ""
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val asset = assets.getJSONObject(i)
                         val name = asset.optString("name", "")
                         if (name.endsWith(".apk", ignoreCase = true)) {
                             apkUrl = asset.optString("browser_download_url", "")
+                            digest = asset.optString("digest", "").takeIf { it.startsWith("sha256:") }.orEmpty()
                             apkSize = asset.optLong("size", 0L)
                             break
                         }
@@ -90,6 +93,7 @@ object AppUpdater {
                     releaseNotes = notes,
                     apkDownloadUrl = apkUrl,
                     apkSizeBytes = apkSize,
+                    digest = digest,
                     hasUpdate = hasUpdate
                 )
             }
@@ -98,52 +102,64 @@ object AppUpdater {
 
     suspend fun downloadApk(
         context: Context,
-        downloadUrl: String,
+        release: ReleaseUpdateInfo,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            // Remove older cached APK files to keep cache clean
-            updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
 
-            val targetFile = File(updatesDir, "WABizTranslator-update.apk")
-            val request = Request.Builder()
-                .url(downloadUrl)
-                .header("User-Agent", "WABizTranslator/${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
+            val targetFile = File.createTempFile("download-", ".part", updatesDir)
+            try {
+                val request = Request.Builder()
+                    .url(release.apkDownloadUrl)
+                    .header("User-Agent", "WABizTranslator/${BuildConfig.VERSION_NAME}")
+                    .get()
+                    .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IOException("下载失败 (HTTP ${response.code})")
-                }
-                val body = response.body ?: throw IOException("下载内容为空")
-                val totalBytes = body.contentLength()
-                var downloaded = 0L
-                var lastReportMs = 0L
-
-                body.byteStream().use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportMs >= 120L || downloaded == totalBytes) {
-                                lastReportMs = now
-                                onProgress(downloaded, totalBytes)
-                            }
-                        }
-                        output.flush()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IOException("下载失败 (HTTP ${response.code})")
                     }
-                }
+                    val body = response.body ?: throw IOException("下载内容为空")
+                    val totalBytes = body.contentLength()
+                    var downloaded = 0L
+                    var lastReportMs = 0L
 
-                if (targetFile.length() < 100_000L) {
-                    throw IOException("下载的 APK 文件不完整，请重试")
+                    body.byteStream().use { input ->
+                        FileOutputStream(targetFile).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportMs >= 120L || downloaded == totalBytes) {
+                                    lastReportMs = now
+                                    onProgress(downloaded, totalBytes)
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    if (downloaded < 100_000L || (totalBytes > 0 && downloaded != totalBytes) ||
+                        (release.apkSizeBytes > 0 && downloaded != release.apkSizeBytes)) {
+                        throw IOException("下载的 APK 文件不完整，请重试")
+                    }
+                    val hash = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (release.digest.isNotEmpty() && release.digest != "sha256:$hash") {
+                        throw IOException("安装包校验失败，请重新下载")
+                    }
+                    val apk = File(updatesDir, "$hash.apk")
+                    if (!targetFile.renameTo(apk)) throw IOException("无法保存安装包")
+                    updatesDir.listFiles()?.filter { it != apk && it.extension == "apk" }?.forEach { it.delete() }
+                    apk
                 }
-                targetFile
+            } finally {
+                targetFile.delete()
             }
         }
     }

@@ -7,6 +7,8 @@ import android.os.Build
 import android.provider.Settings
 import com.wabiz.translator.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +68,7 @@ class LicenseManager(context: Context) {
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val client = OkHttpClient.Builder()
+        .callTimeout(25, TimeUnit.SECONDS)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
@@ -145,10 +148,15 @@ class LicenseManager(context: Context) {
             .apply()
     }
 
+    private val requests = Mutex()
+
+    private suspend fun <T> serialized(block: () -> T): T =
+        withContext(Dispatchers.IO) { requests.withLock { block() } }
+
     suspend fun activate(
         rawServerUrl: String,
         rawLicenseKey: String
-    ): Result<LicenseState> = withContext(Dispatchers.IO) {
+    ): Result<LicenseState> = serialized {
         runCatching {
             val serverUrl = normalizeServerUrl(DEFAULT_SERVER_URL.ifBlank { rawServerUrl })
             if (serverUrl.isBlank()) {
@@ -206,25 +214,26 @@ class LicenseManager(context: Context) {
      * Verifies this device still holds the active single-device session for its license key.
      * Returns true if still valid, false if kicked/expired/disabled/unactivated.
      */
-    suspend fun verifyHeartbeat(force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+    suspend fun verifyHeartbeat(force: Boolean = false): Boolean = serialized {
         val cur = _state.value
         if (cur.status != LicenseStatus.ACTIVE || cur.licenseKey.isBlank() || cur.sessionToken.isBlank()) {
-            return@withContext false
+            return@serialized false
         }
 
         val now = System.currentTimeMillis()
         if (cur.expiresAt != null && cur.expiresAt <= now) {
             markRevoked(LicenseStatus.EXPIRED, "授权密钥已到期，请联系管理员续期")
-            return@withContext false
+            return@serialized false
         }
 
-        if (!force && now - lastHeartbeatAttemptMs < MIN_HEARTBEAT_INTERVAL_MS) {
-            return@withContext true
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        if (!force && lastHeartbeatAttemptMs != 0L && elapsed - lastHeartbeatAttemptMs < MIN_HEARTBEAT_INTERVAL_MS) {
+            return@serialized true
         }
-        lastHeartbeatAttemptMs = now
+        lastHeartbeatAttemptMs = elapsed
 
         val serverUrl = normalizeServerUrl(DEFAULT_SERVER_URL.ifBlank { cur.serverUrl })
-        if (serverUrl.isBlank()) return@withContext false
+        if (serverUrl.isBlank()) return@serialized false
 
         val payload = JSONObject().apply {
             put("licenseKey", cur.licenseKey)
@@ -252,7 +261,7 @@ class LicenseManager(context: Context) {
                         lastVerifiedAt = System.currentTimeMillis()
                     )
                 )
-                return@withContext true
+                return@serialized true
             }
 
             val code = responseJson.optString("code", "").uppercase()
@@ -264,7 +273,7 @@ class LicenseManager(context: Context) {
                 else -> LicenseStatus.UNACTIVATED
             }
             markRevoked(nextStatus, message)
-            return@withContext false
+            return@serialized false
         } catch (_: Exception) {
             // Grace period for brief network drops (e.g. elevator / Wi-Fi switching),
             // but block permanent offline bypass after 3 consecutive failed heartbeats.
@@ -274,24 +283,15 @@ class LicenseManager(context: Context) {
                     LicenseStatus.UNACTIVATED,
                     "长时间无法连接授权服务器，请检查网络/代理后重新验证"
                 )
-                return@withContext false
+                return@serialized false
             }
-            return@withContext true
+            return@serialized true
         }
     }
 
-    suspend fun logout() = withContext(Dispatchers.IO) {
+    suspend fun logout() = serialized {
         val cur = _state.value
         val serverUrl = normalizeServerUrl(DEFAULT_SERVER_URL.ifBlank { cur.serverUrl })
-        if (serverUrl.isNotBlank() && cur.licenseKey.isNotBlank() && cur.sessionToken.isNotBlank()) {
-            runCatching {
-                val payload = JSONObject().apply {
-                    put("licenseKey", cur.licenseKey)
-                    put("sessionToken", cur.sessionToken)
-                }
-                postJson("$serverUrl/api/client/logout", payload)
-            }
-        }
         consecutiveNetworkFailures = 0
         persistState(
             LicenseState(
@@ -305,6 +305,15 @@ class LicenseManager(context: Context) {
                 lastVerifiedAt = 0L
             )
         )
+        if (serverUrl.isNotBlank() && cur.licenseKey.isNotBlank() && cur.sessionToken.isNotBlank()) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("licenseKey", cur.licenseKey)
+                    put("sessionToken", cur.sessionToken)
+                }
+                postJson("$serverUrl/api/client/logout", payload)
+            }
+        }
     }
 
     private fun markRevoked(newStatus: LicenseStatus, message: String) {
@@ -327,13 +336,14 @@ class LicenseManager(context: Context) {
 
         client.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            return runCatching { JSONObject(raw) }.getOrElse {
-                JSONObject().apply {
-                    put("ok", false)
-                    put("code", "HTTP_${resp.code}")
-                    put("message", "授权服务器返回异常 (HTTP ${resp.code})")
-                }
+            if (resp.code >= 500 || resp.code == 429 || resp.code == 408) {
+                throw IOException("授权服务暂时不可用 (HTTP ${resp.code})")
             }
+            val data = runCatching { JSONObject(raw) }.getOrNull()
+            if (data == null || !data.has("ok") || (!resp.isSuccessful && data.optBoolean("ok"))) {
+                throw IOException("授权服务器返回异常 (HTTP ${resp.code})")
+            }
+            return data
         }
     }
 

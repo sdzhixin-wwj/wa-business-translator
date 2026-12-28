@@ -26,13 +26,16 @@ class SystemSpeechFallback(private val context: Context) {
         onError: (String) -> Unit
     ) {
         mainHandler.post {
-            stop()
+            releaseRecognizer()
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                 onError("系统未安装语音识别服务，建议在「翻译引擎」配置 Gemini 密钥以启用音频直译")
                 return@post
             }
 
-            val sr = SpeechRecognizer.createSpeechRecognizer(context)
+            val sr = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrElse {
+                onError("系统语音识别服务不可用")
+                return@post
+            }
             recognizer = sr
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -44,6 +47,8 @@ class SystemSpeechFallback(private val context: Context) {
                 override fun onPartialResults(partialResults: Bundle?) = Unit
 
                 override fun onResults(results: Bundle?) {
+                    if (recognizer !== sr) return
+                    releaseRecognizer()
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val text = matches?.firstOrNull()?.trim().orEmpty()
                     if (text.isNotEmpty()) {
@@ -54,6 +59,8 @@ class SystemSpeechFallback(private val context: Context) {
                 }
 
                 override fun onError(error: Int) {
+                    if (recognizer !== sr) return
+                    releaseRecognizer()
                     val msg = when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH -> "未识别到清晰语音"
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "说话超时"
@@ -74,18 +81,24 @@ class SystemSpeechFallback(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
             runCatching { sr.startListening(intent) }
-                .onFailure { onError("启动系统语音识别失败：${it.message}") }
+                .onFailure {
+                    releaseRecognizer()
+                    onError("启动系统语音识别失败：${it.message}")
+                }
         }
     }
 
     fun stop() {
-        mainHandler.post {
-            runCatching {
-                recognizer?.stopListening()
-                recognizer?.destroy()
-            }
-            recognizer = null
-        }
+        mainHandler.removeCallbacksAndMessages(null)
+        if (Looper.myLooper() == Looper.getMainLooper()) releaseRecognizer()
+        else mainHandler.post { releaseRecognizer() }
+    }
+
+    private fun releaseRecognizer() {
+        val previous = recognizer ?: return
+        recognizer = null
+        runCatching { previous.cancel() }
+        runCatching { previous.destroy() }
     }
 
     private fun mapRecognizerLocale(code: String): String {

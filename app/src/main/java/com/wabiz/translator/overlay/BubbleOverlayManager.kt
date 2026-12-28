@@ -59,8 +59,13 @@ class BubbleOverlayManager(
         val root = rootOverlay ?: return
         val viewport = viewportContainer ?: return
 
-        val sortedItems = items.sortedBy { it.bounds.top }
-        val signature = buildRenderSignature(sortedItems, viewportTop, viewportBottom, settings)
+        val sortedItems = items.filter { it.bounds.bottom > viewportTop && it.bounds.top < viewportBottom }
+            .sortedBy { it.bounds.top }
+        if (sortedItems.isEmpty() || screenWidth <= dp(16) || viewportBottom - viewportTop <= dp(12)) {
+            hide()
+            return
+        }
+        val signature = "$screenWidth|" + buildRenderSignature(sortedItems, viewportTop, viewportBottom, settings)
         if (!animateFadeIn && root.visibility == View.VISIBLE && signature == lastRenderSignature) {
             return
         }
@@ -98,10 +103,9 @@ class BubbleOverlayManager(
         val isInPlace = settings.overlayDisplayMode == OverlayDisplayMode.IN_PLACE_COVER
         val minHorizontalMargin = dp(8)
 
-        var lastIncomingBottom = Int.MIN_VALUE
-        var lastOutgoingBottom = Int.MIN_VALUE
+        val occupied = mutableListOf<android.graphics.Rect>()
 
-        for (index in sortedItems.indices) {
+        for (index in sortedItems.indices.reversed()) {
             val item = sortedItems[index]
             val displayText = when {
                 !item.translatedText.isNullOrBlank() -> item.translatedText
@@ -122,7 +126,7 @@ class BubbleOverlayManager(
                     .coerceAtLeast(visibleBubbleHeight + dp(4))
                     .coerceAtMost(clippedHeight - dp(4))
             } else {
-                (clippedHeight - dp(8)).coerceAtLeast(dp(60))
+                clippedHeight - dp(8)
             }
 
             val badgeView = buildBadgeView(
@@ -184,31 +188,17 @@ class BubbleOverlayManager(
                 }
             }
 
-            val prevBottom = if (item.isIncoming) lastIncomingBottom else lastOutgoingBottom
-            if (isInPlace) {
-                if (relativeTop < prevBottom) {
-                    relativeTop = prevBottom
-                }
-            } else {
-                if (relativeTop < prevBottom + dp(2)) {
-                    // Push below previous badge unless that would push completely off the bottom
-                    val pushed = prevBottom + dp(2)
-                    if (pushed + dp(24) < clippedHeight) {
-                        relativeTop = pushed
-                    }
+            // Reserve space for the newest messages first. Never clip a badge at the composer.
+            relativeTop = relativeTop.coerceAtMost(clippedHeight - finalH)
+            val rect = android.graphics.Rect(rawLeft, relativeTop, rawLeft + targetWidth, relativeTop + finalH)
+            for (other in occupied.sortedByDescending { it.top }) {
+                if (android.graphics.Rect.intersects(rect, other)) {
+                    rect.offsetTo(rawLeft, other.top - dp(2) - finalH)
                 }
             }
-
-            // Skip only if genuinely outside the visible chat viewport
-            if (relativeTop >= clippedHeight - dp(4) || relativeTop + finalH <= 0) {
-                continue
-            }
-
-            if (item.isIncoming) {
-                lastIncomingBottom = relativeTop + finalH
-            } else {
-                lastOutgoingBottom = relativeTop + finalH
-            }
+            if (rect.top < 0 || rect.bottom <= visibleBubbleTop - viewportTop) continue
+            relativeTop = rect.top
+            occupied.add(rect)
 
             val lp = FrameLayout.LayoutParams(
                 targetWidth,
@@ -259,6 +249,7 @@ class BubbleOverlayManager(
                 .append(item.bounds.top / 3).append(',')
                 .append(item.bounds.right / 3).append(',')
                 .append(item.bounds.bottom / 3).append(',')
+                .append(item.isIncoming).append('|').append(item.sourceLangLabel).append('|')
                 .append(item.isLoading).append(',')
                 .append(item.translatedText.hashCode()).append(',')
                 .append(item.errorText.hashCode()).append(';')

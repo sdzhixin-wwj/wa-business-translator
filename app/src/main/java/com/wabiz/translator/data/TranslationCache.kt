@@ -18,6 +18,8 @@ class TranslationCache(context: Context) {
     private val memoryCache = LruCache<String, CachedEntry>(600)
     private val dbHelper = CacheDbHelper(context.applicationContext)
 
+    val generation = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
     fun buildKey(
         sourceText: String,
         targetLang: String,
@@ -37,6 +39,7 @@ class TranslationCache(context: Context) {
         return sha256(raw)
     }
 
+    @Synchronized
     fun get(key: String): CachedEntry? {
         memoryCache.get(key)?.let { return it }
 
@@ -69,7 +72,9 @@ class TranslationCache(context: Context) {
         return entry
     }
 
-    fun put(key: String, entry: CachedEntry) {
+    @Synchronized
+    fun put(key: String, entry: CachedEntry, expectedGeneration: Long) {
+        if (expectedGeneration != generation.value) return
         memoryCache.put(key, entry)
         synchronized(dbHelper) {
             val db = dbHelper.writableDatabase
@@ -100,10 +105,12 @@ class TranslationCache(context: Context) {
         }
     }
 
+    @Synchronized
     fun clear() {
         memoryCache.evictAll()
         synchronized(dbHelper) {
             dbHelper.writableDatabase.delete(TABLE_NAME, null, null)
+            generation.value++
         }
     }
 

@@ -113,7 +113,7 @@ class WhatsAppNodeParser {
     }
 
     private fun extractActualInputText(inputNode: AccessibilityNodeInfo): String {
-        val raw = inputNode.text?.toString()?.trim().orEmpty()
+        val raw = inputNode.text?.toString().orEmpty()
         if (raw.isEmpty()) return ""
         val hint = inputNode.hintText?.toString()?.trim().orEmpty()
         // On some Android builds, node.text equals hintText when the EditText is empty
@@ -151,7 +151,7 @@ class WhatsAppNodeParser {
         return fallback
     }
 
-    private fun findContactName(
+    fun findContactName(
         root: AccessibilityNodeInfo,
         packageName: String,
         screenWidth: Int,

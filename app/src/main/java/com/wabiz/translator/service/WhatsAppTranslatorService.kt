@@ -42,7 +42,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
     private var licenseHeartbeatJob: Job? = null
 
     private var lastParsedScreen: ParsedChatScreen? = null
-    private var lastActiveWhatsAppPackage: String = WHATSAPP_BUSINESS_PACKAGE
+    private var chatRevision = 0L
     private var lastContactName: String? = null
     private var peekingOriginal: Boolean = false
     private var isScrolling: Boolean = false
@@ -134,9 +134,15 @@ class WhatsAppTranslatorService : AccessibilityService() {
             onMenuVisibilityChanged = { updateFloatingBlockingState() }
         )
 
+        serviceScope.launch {
+            app.translationCache.generation.collect {
+                bubbleStates.clear()
+                if (lastParsedScreen != null) scheduleScreenScan(100L)
+            }
+        }
         settingsObserverJob = serviceScope.launch {
             app.settingsRepository.settings.collect {
-                refreshCurrentScreenOverlay()
+                if (lastParsedScreen != null) scheduleScreenScan(100L)
             }
         }
 
@@ -160,7 +166,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
         // Periodic single-device heartbeat while service is alive
         licenseHeartbeatJob = serviceScope.launch {
             while (true) {
-                if (app.licenseManager.current.isUsable) {
+                if (app.licenseManager.isUsableNow) {
                     app.licenseManager.verifyHeartbeat(force = false)
                 }
                 delay(90_000L)
@@ -187,7 +193,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
             return
         }
 
-        lastActiveWhatsAppPackage = activePackage
+
 
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             // Immediately hide stale translation badges while user is actively scrolling
@@ -219,9 +225,11 @@ class WhatsAppTranslatorService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        if (activeInstance === this) activeInstance = null
         _isRunning.value = false
         KeepAliveService.stop(this)
-        hideAllOverlays()
+        if (::callOverlay.isInitialized) callOverlay.hideAndStop()
+        if (::bubbleOverlayManager.isInitialized && ::replyOverlay.isInitialized) hideAllOverlays()
         return super.onUnbind(intent)
     }
 
@@ -242,6 +250,8 @@ class WhatsAppTranslatorService : AccessibilityService() {
     }
 
     private fun scheduleScreenScan(delayMs: Long, animateFadeIn: Boolean = false) {
+        // Coalesce continuous content events without indefinitely postponing the scan.
+        if (delayMs >= 120L && scanDebounceJob?.isActive == true) return
         scanDebounceJob?.cancel()
         scanDebounceJob = serviceScope.launch {
             delay(delayMs)
@@ -250,6 +260,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
     }
 
     private fun scanActiveWhatsAppScreen(animateFadeIn: Boolean = false) {
+        if (isScrolling || activeInstance !== this) return
         if (!app.licenseManager.isUsableNow) {
             hideAllOverlays()
             if (::callOverlay.isInitialized && callOverlay.isShowing) {
@@ -293,6 +304,9 @@ class WhatsAppTranslatorService : AccessibilityService() {
             screenHeight = dm.heightPixels,
             density = dm.density
         )
+        if (lastParsedScreen?.packageName != pkg || lastParsedScreen?.contactName != parsed.contactName) {
+            resetComposer()
+        }
         lastParsedScreen = parsed
 
         if (!parsed.isInChatScreen) {
@@ -348,7 +362,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
                 translateBubbleAsync(
                     stateKey = stateKey,
                     originalText = msg.text,
-                    contactName = parsed.contactName
+                    contactName = parsed.contactName.takeIf { msg.isIncoming }
                 )
             }
         }
@@ -366,6 +380,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
                 text = originalText,
                 contactName = contactName
             )
+            if (bubbleStates[stateKey]?.isLoading != true) return@launch
             result.fold(
                 onSuccess = { translation ->
                     if (translation == null) {
@@ -390,8 +405,12 @@ class WhatsAppTranslatorService : AccessibilityService() {
     }
 
     private fun refreshCurrentScreenOverlay() {
+        if (activeInstance !== this || !app.licenseManager.isUsableNow || isScrolling) return
         val parsed = lastParsedScreen ?: return
         if (!parsed.isInChatScreen) return
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != parsed.packageName ||
+            activeContact(root, parsed.packageName) != parsed.contactName) return
 
         val settings = app.settingsRepository.current
         val resolvedTargetLang = app.settingsRepository.resolveReplyTargetLanguage(parsed.contactName)
@@ -487,7 +506,7 @@ class WhatsAppTranslatorService : AccessibilityService() {
         }
         val pkg = root.packageName?.toString()
             ?.takeIf { isTargetWhatsAppPackage(it) }
-            ?: lastActiveWhatsAppPackage
+            ?: return
 
         val screenHeight = resources.displayMetrics.heightPixels
         val inputText = nodeParser.getComposerText(root, pkg, screenHeight)
@@ -496,7 +515,12 @@ class WhatsAppTranslatorService : AccessibilityService() {
             return
         }
 
-        val contactName = lastParsedScreen?.contactName
+        val revision = chatRevision
+        val contactName = activeContact(root, pkg)
+        if (contactName.isNullOrBlank() || contactName != lastParsedScreen?.contactName) {
+            replyOverlay.showToast("暂时无法确认当前联系人，请稍后重试")
+            return
+        }
         val targetLang = app.settingsRepository.resolveReplyTargetLanguage(contactName)
 
         replyOverlay.setTranslatingState(true)
@@ -509,7 +533,14 @@ class WhatsAppTranslatorService : AccessibilityService() {
 
             result.fold(
                 onSuccess = { translation ->
-                    val latestRoot = rootInActiveWindow ?: root
+                    val latestRoot = rootInActiveWindow ?: return@fold
+                    if (revision != chatRevision || !app.licenseManager.isUsableNow ||
+                        latestRoot.packageName?.toString() != pkg || latestRoot.windowId != root.windowId ||
+                        activeContact(latestRoot, pkg) != contactName ||
+                        nodeParser.getComposerText(latestRoot, pkg, screenHeight) != inputText) {
+                        replyOverlay.showToast("聊天或草稿已变化，已保留当前输入")
+                        return@fold
+                    }
                     val filled = nodeParser.setComposerText(
                         root = latestRoot,
                         packageName = pkg,
@@ -532,11 +563,15 @@ class WhatsAppTranslatorService : AccessibilityService() {
     }
 
     private fun handleRevertOutgoingClick() {
+        if (!app.licenseManager.isUsableNow) return
         val original = lastOriginalOutgoingText ?: return
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString()
             ?.takeIf { isTargetWhatsAppPackage(it) }
-            ?: lastActiveWhatsAppPackage
+            ?: return
+        if (lastParsedScreen?.packageName != pkg || lastParsedScreen?.contactName == null ||
+            activeContact(root, pkg) != lastParsedScreen?.contactName ||
+            nodeParser.getComposerText(root, pkg, resources.displayMetrics.heightPixels) != lastTranslatedOutgoingText) return
         val filled = nodeParser.setComposerText(
             root = root,
             packageName = pkg,
@@ -550,13 +585,28 @@ class WhatsAppTranslatorService : AccessibilityService() {
         }
     }
 
+    private fun activeContact(root: android.view.accessibility.AccessibilityNodeInfo, pkg: String): String? {
+        val dm = resources.displayMetrics
+        return nodeParser.findContactName(root, pkg, dm.widthPixels, dm.heightPixels)
+    }
+
+    private fun resetComposer() {
+        chatRevision++
+        lastOriginalOutgoingText = null
+        lastTranslatedOutgoingText = null
+        peekingOriginal = false
+    }
+
     private fun hideAllOverlays() {
+        resetComposer()
+        lastParsedScreen = null
         bubbleOverlayManager.hide()
         replyOverlay.hide()
     }
 
     private fun buildBubbleStateKey(text: String, engine: EngineType, nativeLang: String): String {
-        return "${engine.name}|$nativeLang|${text.trim()}"
+        val cfg = app.settingsRepository.current
+        return "${app.translationCache.generation.value}|${cfg.llmBaseUrl}|${cfg.llmModel}|${engine.name}|$nativeLang|${text.trim()}"
     }
 
     private fun isTargetWhatsAppPackage(pkg: String): Boolean {

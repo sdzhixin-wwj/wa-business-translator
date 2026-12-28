@@ -33,17 +33,9 @@ jobs:
             WORK_DIR="wa-business-translator"
           fi
           KEYSTORE_PATH="$WORK_DIR/app/debug.keystore"
-          if [ ! -f "$KEYSTORE_PATH" ]; then
-            keytool -genkeypair -noprompt \
-              -keystore "$KEYSTORE_PATH" \
-              -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=WABizTranslator,O=Personal,C=CN"
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add -f "$KEYSTORE_PATH"
-            git commit -m "Add fixed debug signing keystore for seamless OTA updates [skip ci]"
-            git push
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Missing existing signing keystore. Restore the original signing key before publishing."
+            exit 1
           fi
 
       - name: Prepare Android SDK & Gradle 8.9
@@ -74,6 +66,7 @@ jobs:
 
       - name: Publish GitHub Release for In-App OTA Update
         env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           WORK_DIR="."
@@ -85,7 +78,6 @@ jobs:
           APK_SRC="$WORK_DIR/app/build/outputs/apk/debug/app-debug.apk"
           APK_DST="/tmp/WABizTranslator-${TAG}.apk"
           cp "$APK_SRC" "$APK_DST"
-          COMMIT_MSG="${{ github.event.head_commit.message }}"
           if [ -z "$COMMIT_MSG" ]; then
             COMMIT_MSG="自动构建发布 ${TAG}"
           fi

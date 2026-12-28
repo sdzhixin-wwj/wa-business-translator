@@ -131,6 +131,15 @@ private fun MainScreen(app: TranslatorApplication) {
         }
     }
 
+    LaunchedEffect(licenseState.expiresAt, licenseState.status) {
+        val expiry = licenseState.expiresAt ?: return@LaunchedEffect
+        if (licenseState.isUsable) {
+            kotlinx.coroutines.delay((expiry - System.currentTimeMillis()).coerceAtLeast(1L))
+            // Re-evaluate the current license, including any renewal received while waiting.
+            app.licenseManager.isUsableNow
+        }
+    }
+
     if (!licenseState.isUsable) {
         LicenseActivationScreen(app = app, licenseState = licenseState)
         return
@@ -877,7 +886,7 @@ private fun DashboardTab(
                                     downloadProgressLabel = "正在连接下载服务器..."
                                     val dlRes = AppUpdater.downloadApk(
                                         context = context,
-                                        downloadUrl = available.apkDownloadUrl,
+                                        release = available,
                                         onProgress = { done, total ->
                                             scope.launch {
                                                 val denom = if (total > 0L) total else available.apkSizeBytes

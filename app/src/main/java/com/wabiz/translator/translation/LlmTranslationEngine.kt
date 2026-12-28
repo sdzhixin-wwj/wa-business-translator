@@ -122,10 +122,13 @@ class LlmTranslationEngine {
             throw IOException("API 返回空结果")
         }
         val first = choices.getJSONObject(0)
+        when (first.optString("finish_reason")) {
+            "length" -> throw IOException("模型输出达到长度限制，请分段翻译")
+            "content_filter" -> throw IOException("模型未能返回完整译文")
+        }
         val message = first.optJSONObject("message")
-        val content = message?.optString("content")
-            ?: first.optString("text")
-            ?: ""
+        val content = (message?.opt("content") as? String)
+            ?: (first.opt("text") as? String).orEmpty()
 
         val cleaned = content
             .replace(THINK_TAG_REGEX, "")

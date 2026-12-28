@@ -105,7 +105,11 @@ class CallTranslatorOverlay(
         updateStatus(modeHint)
     }
 
+    private var subtitleRevision = 0L
+
     fun hideAndStop() {
+        clearSubtitles()
+        typingInput?.text?.clear()
         stopAllAudio()
         setTypingBarVisible(false)
         rootFrame?.visibility = View.GONE
@@ -539,7 +543,12 @@ class CallTranslatorOverlay(
             recorder.startVadListening(
                 onLevelUpdate = { level -> scope.launch { updateLevelBar(level) } },
                 onSegmentReady = { wavBytes -> handleCustomerAudioSegment(wavBytes) },
-                onError = { msg -> scope.launch { updateStatus("⚠ $msg") } }
+                onError = { msg -> scope.launch {
+                    isListeningCustomer = false
+                    isRecordingChinese = false
+                    refreshControlsUi()
+                    updateStatus("⚠ $msg")
+                } }
             )
         } else {
             // Fallback: Android SpeechRecognizer single-turn listen
@@ -620,9 +629,14 @@ class CallTranslatorOverlay(
 
     private fun handleCustomerAudioSegment(wavBytes: ByteArray) {
         scope.launch {
+            if (!isShowing || !app.licenseManager.isUsableNow) return@launch
+            val revision = subtitleRevision
+            val language = targetForeignLang
             updateStatus("⚡ 正在听译对方刚才的话...")
             val settings = app.settingsRepository.current
             val result = audioTranslator.translateCustomerAudio(wavBytes, settings)
+            if (!isShowing || revision != subtitleRevision || !app.licenseManager.isUsableNow ||
+                language != targetForeignLang) return@launch
             result.fold(
                 onSuccess = { audioRes ->
                     if (!audioRes.isNoise) {
@@ -655,6 +669,9 @@ class CallTranslatorOverlay(
 
     private fun handleUserReplyAudioSegment(wavBytes: ByteArray) {
         scope.launch {
+            if (!isShowing || !app.licenseManager.isUsableNow) return@launch
+            val revision = subtitleRevision
+            val language = targetForeignLang
             updateStatus("⚡ 正在把你的中文翻成 ${SupportedLanguages.shortLabelFor(targetForeignLang)}...")
             val settings = app.settingsRepository.current
             val result = audioTranslator.translateUserReplyAudio(
@@ -662,6 +679,8 @@ class CallTranslatorOverlay(
                 targetForeignLangCode = targetForeignLang,
                 settings = settings
             )
+            if (!isShowing || revision != subtitleRevision || !app.licenseManager.isUsableNow ||
+                language != targetForeignLang) return@launch
             result.fold(
                 onSuccess = { audioRes ->
                     if (audioRes.isNoise) {
@@ -691,8 +710,13 @@ class CallTranslatorOverlay(
 
     private fun translateCustomerFallbackText(spokenText: String) {
         scope.launch {
+            if (!isShowing || !app.licenseManager.isUsableNow) return@launch
+            val revision = subtitleRevision
+            val language = targetForeignLang
             updateStatus("⚡ 正在翻译...")
             val res = app.translationManager.translateIncoming(spokenText, activeContactName)
+            if (!isShowing || revision != subtitleRevision || !app.licenseManager.isUsableNow ||
+                language != targetForeignLang) return@launch
             res.fold(
                 onSuccess = { tr ->
                     val translated = tr?.translatedText ?: spokenText
@@ -721,8 +745,13 @@ class CallTranslatorOverlay(
 
     private fun translateChineseTextToReplyCard(chineseText: String) {
         scope.launch {
+            if (!isShowing || !app.licenseManager.isUsableNow) return@launch
+            val revision = subtitleRevision
+            val language = targetForeignLang
             updateStatus("⚡ 正在翻译回复...")
             val res = app.translationManager.translateOutgoing(chineseText, targetForeignLang)
+            if (!isShowing || revision != subtitleRevision || !app.licenseManager.isUsableNow ||
+                language != targetForeignLang) return@launch
             res.fold(
                 onSuccess = { tr ->
                     appendSubtitleCard(
@@ -842,6 +871,7 @@ class CallTranslatorOverlay(
     }
 
     private fun clearSubtitles() {
+        subtitleRevision++
         val list = subtitleList ?: return
         list.removeAllViews()
         emptyHintView?.let {

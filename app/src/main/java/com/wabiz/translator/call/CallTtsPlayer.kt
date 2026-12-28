@@ -25,6 +25,8 @@ class CallTtsPlayer(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var tts: TextToSpeech? = null
+    private var attempt = 0L
+    private var speakingId: String? = null
     private var isReady = false
     private var isInitializing = false
     private var initFailedReason: String? = null
@@ -47,8 +49,10 @@ class CallTtsPlayer(
         runCatching { tts?.shutdown() }
         tts = null
 
+        val currentAttempt = ++attempt
         val listener = TextToSpeech.OnInitListener { status ->
             mainHandler.post {
+                if (attempt != currentAttempt || !isInitializing) return@post
                 if (status == TextToSpeech.SUCCESS && tts != null) {
                     isReady = true
                     isInitializing = false
@@ -76,6 +80,9 @@ class CallTtsPlayer(
             }
         }
 
+        mainHandler.postDelayed({
+            if (currentAttempt == attempt && isInitializing) listener.onInit(TextToSpeech.ERROR)
+        }, 8000L)
         tts = try {
             if (enginePackage.isNullOrBlank()) {
                 TextToSpeech(appContext, listener)
@@ -108,20 +115,20 @@ class CallTtsPlayer(
         engine.setSpeechRate(0.96f)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                mainHandler.post { onSpeakingStateChanged(true) }
+                mainHandler.post { if (speakingId == utteranceId) onSpeakingStateChanged(true) }
             }
 
             override fun onDone(utteranceId: String?) {
-                mainHandler.postDelayed({ onSpeakingStateChanged(false) }, 380L)
+                mainHandler.postDelayed({ if (speakingId == utteranceId) onSpeakingStateChanged(false) }, 380L)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                mainHandler.post { onSpeakingStateChanged(false) }
+                mainHandler.post { if (speakingId == utteranceId) onSpeakingStateChanged(false) }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                mainHandler.post { onSpeakingStateChanged(false) }
+                mainHandler.post { if (speakingId == utteranceId) onSpeakingStateChanged(false) }
             }
         })
     }
@@ -161,6 +168,7 @@ class CallTtsPlayer(
 
         onSpeakingStateChanged(true)
         val utteranceId = UUID.randomUUID().toString()
+        speakingId = utteranceId
         val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         if (result != TextToSpeech.SUCCESS) {
             onSpeakingStateChanged(false)
@@ -170,12 +178,16 @@ class CallTtsPlayer(
     }
 
     fun stop() {
+        speakingId = null
         pendingSpeak = null
         runCatching { tts?.stop() }
         onSpeakingStateChanged(false)
     }
 
     fun shutdown() {
+        ++attempt
+        speakingId = null
+        mainHandler.removeCallbacksAndMessages(null)
         pendingSpeak = null
         runCatching {
             tts?.stop()
